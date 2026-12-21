@@ -1,0 +1,149 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "research-reader-studio",
+  "name": "Research Reader Studio",
+  "version": "1.0.0",
+  "description": "本地优先的白盒深度研究与 Obsidian 知识工作台：单行工具栏纯净可编辑「研读」与源码双态、自动锚定对话、手机原生渲染卡片闭环、3 项智能体自带能力 + 4 项免 Key 专用源、2 套大白话提示词蓝图与 39 个 MCP 工具。",
+  "license": "MIT",
+  "repository": "https://github.com/zhoujianjie1988/Research-reader-studio",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:launch" },
+    { "kind": "notifications:show" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "automation:read" },
+    { "kind": "automation:write" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "workbench",
+        "title": "研读工作台",
+        "icon": "book",
+        "entry": "src/workbench.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "review-editor",
+        "title": "研读审阅",
+        "extensions": [".md"],
+        "entry": "src/editor.html",
+        "priority": "option",
+        "contentKind": "text",
+        "frame": "isolated"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "reading-summary",
+        "text": "研读: --",
+        "icon": "book",
+        "tone": "neutral",
+        "tooltip": "点击刷新研读文库统计",
+        "command": "research.refresh"
+      }
+    ],
+    "commands": [
+      {
+        "id": "research.refresh",
+        "title": "研读工作台: 刷新文库统计"
+      },
+      {
+        "id": "research.lintAll",
+        "title": "研读工作台: 校验全部文章格式"
+      },
+      {
+        "id": "research.openObsidianFolder",
+        "title": "研读工作台: 在 Obsidian 打开当前默认目录"
+      }
+    ],
+    "settings": [
+      {
+        "key": "vaultRoot",
+        "title": "Obsidian Vault / 知识库根目录",
+        "description": "留空时自动探测本机 Obsidian Vault 或读取 ~/.config/research-reader/config.json；也可直接在侧边栏面板中编辑保存。",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "defaultDir",
+        "title": "默认存储子目录",
+        "description": "新文章入库的默认 Vault 相对子目录。",
+        "type": "string",
+        "default": "orca_文章解读"
+      },
+      {
+        "key": "scanDirs",
+        "title": "扫描子目录（逗号分隔）",
+        "description": "计入托管统计的 Vault 相对目录列表；其他目录仍可在目录树中浏览和引用。",
+        "type": "string",
+        "default": "orca_文章解读"
+      },
+      {
+        "key": "draftsDir",
+        "title": "草稿箱目录",
+        "description": "留空时默认使用 ~/.research-reader/drafts。",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "templatesDir",
+        "title": "用户自定义领域模板目录",
+        "description": "留空时默认使用 ~/.research-reader/templates（会与插件内置模板合并，同名同版本用户优先）。",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "inboxPath",
+        "title": "批量队列文件",
+        "description": "留空时默认使用 ~/.research-reader/inbox.json。",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "attachmentMode",
+        "title": "附件引用模式",
+        "description": "控制入库时图片等附件的本地引用格式。",
+        "type": "string",
+        "default": "relative",
+        "enum": ["relative", "vault-wiki"],
+        "enumLabels": ["相对路径 (![](assets/...))", "Obsidian 双链 (![[...]])"]
+      },
+      {
+        "key": "defaultTemplate",
+        "title": "默认研读模板",
+        "description": "自动推荐无更优匹配时使用的模板 ID。",
+        "type": "string",
+        "default": "cross-insight"
+      },
+      {
+        "key": "defaultAgent",
+        "title": "默认研读 Agent",
+        "description": "发起深度研读、独立复审或批量定时任务时使用的 Agent。",
+        "type": "string",
+        "default": "auto",
+        "enum": ["auto", "codex", "claude", "dsh", "antigravity"],
+        "enumLabels": ["自动选择 (Auto)", "Codex", "Claude Code", "DeepSeek Harness (dsh)", "Antigravity"]
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "research_reader",
+        "command": "node",
+        "args": [
+          "mcp/server.mjs"
+        ]
+      }
+    ]
+  }
+}

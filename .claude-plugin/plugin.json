@@ -1,0 +1,16 @@
+{
+  "name": "research-reader-studio",
+  "displayName": "Research Reader Studio",
+  "version": "1.0.0",
+  "description": "Local-first Glass-Box Deep Research & Knowledge Studio for Obsidian / Markdown Vaults with 39 MCP tools, 4 Skills, 2 plain-Chinese blueprints, 3 native agent capabilities + 4 keyless specialized sources, mobile inline visual cards, and non-invasive Vault note reuse.",
+  "author": {
+    "name": "zhoujianjie1988"
+  },
+  "skills": "./skills",
+  "mcpServers": {
+    "research_reader": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/server.mjs"]
+    }
+  }
+}

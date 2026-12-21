@@ -1,0 +1,84 @@
+{
+  "name": "research-reader-studio",
+  "version": "1.0.0",
+  "description": "Local-first AI Research Canvas for Obsidian / Markdown Vaults — portable across Orca, Codex, Claude Code, DeepSeek Harness (dsh), and Antigravity.",
+  "license": "MIT",
+  "author": "zhoujianjie1988",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zhoujianjie1988/Research-reader-studio.git"
+  },
+  "homepage": "https://github.com/zhoujianjie1988/Research-reader-studio#readme",
+  "bugs": {
+    "url": "https://github.com/zhoujianjie1988/Research-reader-studio/issues"
+  },
+  "main": "./dsh/index.cjs",
+  "exports": {
+    ".": "./dsh/index.cjs",
+    "./tools": "./mcp/tools.mjs",
+    "./core": "./src/core/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "research-reader": "./bin/research-cli.mjs",
+    "research-reader-mcp": "./mcp/server.mjs",
+    "research-reader-install": "./bin/install.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "orca-plugin.json",
+    "src",
+    "mcp",
+    "kit",
+    "bin",
+    "dsh",
+    "cordis.patch.yml",
+    "skills",
+    "bot",
+    ".claude-plugin",
+    ".codex-plugin",
+    ".mcp.json",
+    "config/research-reader.config.example.json",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "docs"
+  ],
+  "scripts": {
+    "build:vendor": "node scripts/build-vendor.mjs",
+    "test": "node --test tests/core.test.mjs tests/mcp-cli.test.mjs tests/dsh-plugin.test.mjs tests/install.test.mjs tests/sources-fetch.test.mjs",
+    "test:core": "node --test tests/core.test.mjs",
+    "test:mcp": "node --test tests/mcp-cli.test.mjs",
+    "test:dsh": "node --test tests/dsh-plugin.test.mjs",
+    "test:install": "node --test tests/install.test.mjs",
+    "test:sources": "node --test tests/sources-fetch.test.mjs",
+    "install:agents": "node bin/install.mjs --target all"
+  },
+  "keywords": [
+    "research-reader",
+    "obsidian",
+    "mcp",
+    "skills",
+    "orca-plugin",
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "claude-code-plugin",
+    "codex-plugin"
+  ],
+  "devDependencies": {
+    "beautiful-mermaid": "^1.1.3",
+    "dompurify": "^3.5.2",
+    "esbuild": "^0.28.2",
+    "highlight.js": "^11.13.0",
+    "katex": "^0.19.1",
+    "markdown-it": "^15.1.1"
+  }
+}

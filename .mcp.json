@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "research_reader": {
+      "command": "node",
+      "args": ["./mcp/server.mjs"]
+    }
+  }
+}

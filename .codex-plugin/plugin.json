@@ -1,0 +1,22 @@
+{
+  "name": "research-reader-studio",
+  "version": "1.0.0",
+  "description": "Local-first Glass-Box Deep Research & Knowledge Studio for Obsidian / Markdown Vaults with 39 MCP tools, 4 Skills, 2 plain-Chinese blueprints, 3 native agent capabilities + 4 keyless specialized sources, mobile inline visual cards, and non-invasive Vault note reuse.",
+  "author": {
+    "name": "zhoujianjie1988"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Research Reader Studio",
+    "shortDescription": "Local-first AI reading workbench for Obsidian / Markdown Vaults",
+    "longDescription": "Deeply analyze papers, blogs, opinions, screenshots, and mixed materials with bilingual verification, versioned domain prompt templates, independent ingested/read/review states, conflict-safe unified diff patching, and full read-only browsing/search across existing Obsidian notes.",
+    "category": "Productivity",
+    "capabilities": [],
+    "defaultPrompt": [
+      "Read this paper or URL deeply using my default research template and ground links in my Obsidian vault.",
+      "Search my existing Obsidian notes related to this topic before writing the reading note.",
+      "Propose a localized patch to strengthen the ablation analysis section without touching my personal notes."
+    ]
+  }
+}

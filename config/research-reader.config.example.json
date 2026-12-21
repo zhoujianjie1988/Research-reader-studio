@@ -1,0 +1,14 @@
+{
+  "vaultRoot": "",
+  "defaultDir": "orca_文章解读",
+  "scanDirs": ["orca_文章解读"],
+  "draftsDir": "",
+  "templatesDir": "",
+  "coreDir": "",
+  "inboxPath": "",
+  "attachmentMode": "relative",
+  "archiveDirName": "_archive",
+  "defaultTemplateId": "cross-insight",
+  "defaultTemplateVersion": "",
+  "defaultAgent": "auto"
+}

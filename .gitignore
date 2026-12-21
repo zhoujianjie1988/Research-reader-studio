@@ -1,0 +1,7 @@
+.orca/
+.research-drafts/
+.research-bridge/
+node_modules/
+config/research-reader.config.json
+*.log
+.DS_Store
