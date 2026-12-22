@@ -25,6 +25,7 @@ import {
   getLibraryStats,
   getTemplate,
   ingestArticle,
+  isDirWritable,
   lintMarkdown,
   listInbox,
   listNumberedSections,
@@ -48,6 +49,8 @@ import {
   resolveSectionHeadingByCode,
   resolveValidActiveContext,
   saveActiveEditorContext,
+  setRequireConfirmOnWrite,
+  toggleWritableDir,
   saveConfig,
   saveUserDirectEdit,
   saveVaultFileDirect,
@@ -1306,5 +1309,63 @@ describe('lint, templates, and inbox', () => {
     );
     assert.equal(clearActiveEditorContext(ctxOpts).cleared, true);
     assert.equal(resolveValidActiveContext(config, ctxOpts).activeContext, null);
+  });
+
+  it('manages Obsidian directory write/read-only permissions, syncs obsidian-guard policy, and renders mobile permission controls', () => {
+    const { root, vaultRoot, config, configPath } = makeSandbox();
+    fs.mkdirSync(path.join(vaultRoot, 'work'), { recursive: true });
+    fs.mkdirSync(path.join(vaultRoot, '行业调研'), { recursive: true });
+    const policyPath = path.join(root, 'guard-policy.json');
+
+    // Default: only defaultDir is writable, all other dirs are read-only
+    assert.equal(isDirWritable(config, config.defaultDir), true);
+    assert.equal(isDirWritable(config, 'work'), false);
+    assert.equal(isDirWritable(config, '行业调研/sub'), false);
+
+    // Toggle work -> writable & verify policy.json sync
+    const wOn = toggleWritableDir(config, 'work', true, { configPath, policyPath });
+    assert.equal(wOn.ok, true);
+    assert.equal(wOn.writable, true);
+    assert.equal(wOn.policySynced, true);
+    assert.ok(wOn.writableDirs.includes('work'));
+    const synced1 = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+    assert.equal(synced1.vaultRoot, path.resolve(vaultRoot));
+    assert.ok(synced1.writableDirs.includes('work'));
+    assert.equal(synced1.requireHumanConfirm, true);
+
+    // Forbidden system dir rejected
+    assert.throws(() => toggleWritableDir(wOn.config, '.obsidian', true, { configPath, policyPath }), /禁止/);
+
+    // Toggle work back to read-only & toggle requireConfirmOnWrite
+    const wOff = toggleWritableDir(wOn.config, 'work', false, { configPath, policyPath });
+    assert.equal(wOff.writable, false);
+    assert.equal(wOff.writableDirs.includes('work'), false);
+
+    const cOff = setRequireConfirmOnWrite(wOff.config, false, { configPath, policyPath });
+    assert.equal(cOff.requireConfirmOnWrite, false);
+    const synced2 = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+    assert.equal(synced2.requireHumanConfirm, false);
+    assert.equal(synced2.writableDirs.includes('work'), false);
+
+    // listVaultDirs reports writable flag per folder
+    const dirsInfo = listVaultDirs(cOff.config);
+    const defEntry = dirsInfo.dirs.find((d) => d.relDir === config.defaultDir);
+    const workEntry = dirsInfo.dirs.find((d) => d.relDir === 'work');
+    assert.equal(defEntry?.writable, true);
+    assert.equal(workEntry?.writable, false);
+
+    // Mobile chat-visual workbench card includes permission summary & quick commands
+    const wbHtml = renderWorkbenchVisualHtml({
+      vaultRoot,
+      defaultDir: config.defaultDir,
+      dirsInfo,
+      writableDirs: dirsInfo.writableDirs,
+      requireConfirmOnWrite: true,
+    });
+    assert.ok(wbHtml.includes('🛡️ Obsidian 目录权限'));
+    assert.ok(wbHtml.includes('✎ 可写（需确认）'));
+    assert.ok(wbHtml.includes('🔒 只读'));
+    assert.ok(wbHtml.includes('data-cmd="设为可写 work"'));
+    assert.ok(wbHtml.includes(`data-cmd="设为只读 ${config.defaultDir}"`));
   });
 });

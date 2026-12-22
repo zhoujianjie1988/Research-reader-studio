@@ -51,9 +51,11 @@ import {
   setArticleStatus,
   setDefaultDir,
   setDefaultTemplate,
+  setRequireConfirmOnWrite,
   setTemplateStatus,
   setUserSecret,
   testSourceConnectivity,
+  toggleWritableDir,
   updateInboxItem,
   updateResearchSettings,
   updateStorageConfig,
@@ -196,6 +198,8 @@ Commands:
   dirs list
   dirs create --dir <relDir> [--no-scan]
   dirs set-default --dir <relDir> [--no-scan]
+  dirs set-writable --dir <relDir> --writable true|false
+  dirs set-confirm --enabled true|false
   vault list [--dir <relDir>] [--query <q>] [--limit <n>]
   vault read <relPath> [--max-chars <n>]
   vault search <query> [--dir <relDir>] [--limit <n>]
@@ -713,6 +717,18 @@ async function main() {
   } else if (group === 'dirs' && action === 'set-default') {
     result = setDefaultDir(config, requireFlag(flags, 'dir'), {
       addToScanDirs: !flags['no-scan'],
+      configPath,
+    });
+  } else if (group === 'dirs' && action === 'set-writable') {
+    const rawW = flags.writable;
+    const writable = rawW === true || String(rawW).toLowerCase() === 'true' || String(rawW) === '1';
+    result = toggleWritableDir(config, requireFlag(flags, 'dir'), writable, {
+      configPath,
+    });
+  } else if (group === 'dirs' && action === 'set-confirm') {
+    const rawE = flags.enabled;
+    const enabled = rawE === true || String(rawE).toLowerCase() === 'true' || String(rawE) === '1';
+    result = setRequireConfirmOnWrite(config, enabled, {
       configPath,
     });
   } else if (group === 'vault' && action === 'list') {

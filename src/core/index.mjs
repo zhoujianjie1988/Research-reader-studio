@@ -24,6 +24,11 @@ export {
   setDefaultTemplate,
   setConfirmTemplateBeforeRun,
   toggleScanDir,
+  getObsidianGuardPolicyPath,
+  isDirWritable,
+  syncObsidianGuardPolicy,
+  toggleWritableDir,
+  setRequireConfirmOnWrite,
 } from './config.mjs';
 
 export {

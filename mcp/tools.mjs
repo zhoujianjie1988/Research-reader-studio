@@ -48,8 +48,10 @@ import {
   setArticleStatus,
   setDefaultDir,
   setDefaultTemplate,
+  setRequireConfirmOnWrite,
   setTemplateStatus,
   testSourceConnectivity,
+  toggleWritableDir,
   updateResearchSettings,
   updateTemplate,
   upsertSource,
@@ -312,13 +314,15 @@ export const TOOLS = [
   },
   {
     name: 'research_manage_dirs',
-    description: 'List, create, or change default storage directories inside the configured Obsidian vault.',
+    description: 'List, create, change default directory, or manage Obsidian directory write/read-only permissions and write confirmation gate.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'create', 'set_default'] },
+        action: { type: 'string', enum: ['list', 'create', 'set_default', 'set_writable', 'set_confirm'] },
         dir: { type: 'string' },
         addToScanDirs: { type: 'boolean' },
+        writable: { type: 'boolean' },
+        enabled: { type: 'boolean' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -845,6 +849,16 @@ export function handleToolCall(name, args = {}, options = {}) {
           configPath,
         });
       }
+      if (args.action === 'set_writable') {
+        return toggleWritableDir(config, args.dir, Boolean(args.writable), {
+          configPath,
+        });
+      }
+      if (args.action === 'set_confirm') {
+        return setRequireConfirmOnWrite(config, Boolean(args.enabled), {
+          configPath,
+        });
+      }
       return { ok: false, code: 'INVALID_ACTION', message: `Unsupported action: ${args.action}` };
     }
     case 'research_browse_vault': {
@@ -886,6 +900,8 @@ export function handleToolCall(name, args = {}, options = {}) {
         vaultExists,
         defaultDir: config.defaultDir,
         scanDirs: [...config.scanDirs],
+        writableDirs: Array.isArray(config.writableDirs) ? [...config.writableDirs] : [config.defaultDir],
+        requireConfirmOnWrite: config.requireConfirmOnWrite !== false,
         draftsDir: config.draftsDir,
         templatesDir: config.templatesDir,
         inboxPath: config.inboxPath,

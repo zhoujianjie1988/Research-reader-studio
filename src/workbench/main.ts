@@ -1392,9 +1392,20 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
   }
   treeBox.appendChild(el('hr', 'tree-divider'));
 
+  const writableSet = new Set(
+    Array.isArray(snap.config.writableDirs) ? snap.config.writableDirs : [snap.config.defaultDir]
+  );
+  const isDirWritableUI = (relDir: string): boolean => {
+    for (const w of writableSet) {
+      if (relDir === w || relDir.startsWith(`${w}/`)) return true;
+    }
+    return false;
+  };
+
   const renderDirNode = (relDir: string, depth: number) => {
     const isDef = relDir === snap.config.defaultDir;
     const inScan = isDef || snap.config.scanDirs.includes(relDir);
+    const isWritable = isDirWritableUI(relDir);
     const isOpen = state.expandedDirs.has(relDir) || matchingDirsForSearch.has(relDir);
     const subDirs = sortDirs(childrenMap.get(relDir) || []);
     const arts = byDir.get(relDir) || [];
@@ -1413,6 +1424,13 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
     row.appendChild(caret);
     row.appendChild(el('span', '', isOpen ? '📂' : '📁'));
     row.appendChild(el('span', 'tree-label', name));
+    if (depth === 0) {
+      const permIcon = el('span', `tree-perm-icon${isWritable ? ' writable' : ''}`, isWritable ? '✎' : '🔒');
+      permIcon.title = isWritable
+        ? '操作权限：可写（仍需人工确认）'
+        : '操作权限：只读（可在下方「存储路径、目录权限与环境配置」调整）';
+      row.appendChild(permIcon);
+    }
     if (isDef) row.appendChild(el('span', 'badge default', '默认'));
     else if (inScan) row.appendChild(el('span', 'badge accent', '已纳管'));
     const fileCount = arts.length + nativeFiles.length;
@@ -1453,13 +1471,19 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
   }
   container.appendChild(treeBox);
 
-  // Editable Storage Path, Directory Governance & Environment Configuration
+  // Editable Storage Path, Directory Permissions, Governance & Environment Configuration
   const safeFold = el('details', 'fold');
   safeFold.open = state.settingsOpen;
   safeFold.addEventListener('toggle', () => {
     state.settingsOpen = safeFold.open;
   });
-  safeFold.appendChild(el('summary', '', '存储路径与环境配置'));
+  safeFold.appendChild(
+    el(
+      'summary',
+      '',
+      `存储路径、目录权限与环境配置（可写 ${writableSet.size} · 其余只读）`
+    )
+  );
 
   const form = el('div', 'field-group');
   form.style.gap = '8px';
@@ -1546,6 +1570,95 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
   ddGroup.appendChild(ddIn);
   ddGroup.appendChild(ddList);
   form.appendChild(ddGroup);
+
+  // Obsidian Directory Access Permissions (Writable allowlist vs Read-Only)
+  const permBox = el('div', 'perm-box');
+  const permHead = el('div', 'perm-head');
+  permHead.appendChild(el('span', 'perm-title', '🛡️ Obsidian 目录操作权限'));
+  permHead.appendChild(
+    el(
+      'span',
+      'badge active',
+      `可写 ${writableSet.size} · 其余只读`
+    )
+  );
+  permBox.appendChild(permHead);
+  permBox.appendChild(
+    el(
+      'div',
+      'perm-sub',
+      '仅勾选目录开放写入操作，其余目录对智能体严格只读；变更即时落盘并同步至底层安全 Hook。'
+    )
+  );
+
+  const permConfirmRow = el('div', 'confirm-toggle-row');
+  const permConfirmLbl = el('label');
+  const permConfirmChk = document.createElement('input');
+  permConfirmChk.type = 'checkbox';
+  permConfirmChk.checked = snap.config.requireConfirmOnWrite !== false;
+  permConfirmChk.addEventListener('change', async () => {
+    const res = await orca.plugin.request('config.setRequireConfirm', {
+      enabled: permConfirmChk.checked,
+    });
+    if (res.ok) await loadSnapshot({ silent: true });
+    setBanner(res.ok ? 'ok' : 'err', res.message);
+  });
+  permConfirmLbl.appendChild(permConfirmChk);
+  permConfirmLbl.appendChild(el('span', '', '智能体写入 Obsidian 前强制人工确认'));
+  permConfirmRow.appendChild(permConfirmLbl);
+  permBox.appendChild(permConfirmRow);
+
+  const permCandidates = Array.from(
+    new Set([
+      snap.config.defaultDir,
+      ...Array.from(writableSet),
+      ...topDirs,
+    ])
+  ).sort((a, b) => {
+    const aw = writableSet.has(a);
+    const bw = writableSet.has(b);
+    if (aw !== bw) return aw ? -1 : 1;
+    const ad = a === snap.config.defaultDir;
+    const bd = b === snap.config.defaultDir;
+    if (ad !== bd) return ad ? -1 : 1;
+    return a.localeCompare(b, 'zh-CN');
+  });
+
+  const permList = el('div', 'perm-list');
+  for (const d of permCandidates) {
+    const isDef = d === snap.config.defaultDir;
+    const isW = writableSet.has(d);
+    const row = el('div', `perm-row${isW ? ' writable' : ''}`);
+    const info = el('div', 'perm-dir-info');
+    info.appendChild(el('span', '', isW ? '📂' : '📁'));
+    const nameEl = el('span', 'perm-dir-name', d);
+    nameEl.title = d;
+    info.appendChild(nameEl);
+    if (isDef) info.appendChild(el('span', 'badge default', '默认'));
+    row.appendChild(info);
+
+    const toggleBtn = el(
+      'button',
+      `perm-toggle-btn${isW ? ' writable' : ''}`,
+      isW ? '✎ 可写' : '🔒 只读'
+    );
+    toggleBtn.type = 'button';
+    toggleBtn.title = isW
+      ? `点击将「${d}」切换为只读`
+      : `点击为「${d}」开放可写权限（仍需人工确认）`;
+    toggleBtn.addEventListener('click', async () => {
+      const res = await orca.plugin.request('dirs.toggleWritable', {
+        relDir: d,
+        writable: !isW,
+      });
+      setBanner(res.ok ? 'ok' : 'err', res.message);
+      await loadSnapshot({ silent: true });
+    });
+    row.appendChild(toggleBtn);
+    permList.appendChild(row);
+  }
+  permBox.appendChild(permList);
+  form.appendChild(permBox);
 
   // Managed scanDirs governance (consolidated here from library tree)
   const scGroup = el('div', 'field-group');

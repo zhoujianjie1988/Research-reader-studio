@@ -2,6 +2,8 @@
   "vaultRoot": "",
   "defaultDir": "orca_文章解读",
   "scanDirs": ["orca_文章解读"],
+  "writableDirs": ["orca_文章解读"],
+  "requireConfirmOnWrite": true,
   "draftsDir": "",
   "templatesDir": "",
   "coreDir": "",

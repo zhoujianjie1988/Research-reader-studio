@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertWithinRoot, expandHomePath } from './config.mjs';
+import { assertWithinRoot, expandHomePath, listVaultDirs } from './config.mjs';
 import { splitFrontmatter } from './frontmatter.mjs';
 import { atomicWriteFile } from './ingest.mjs';
 import { getArticleById, getLibraryStats, readVaultFile, scanLibrary } from './library.mjs';
@@ -1594,6 +1594,10 @@ export function renderWorkbenchVisualHtml({
   defaultTemplateVersion = '',
   sourcesSnapshot = null,
   defaultDir = 'orca_文章解读',
+  vaultRoot = '',
+  dirsInfo = null,
+  writableDirs = null,
+  requireConfirmOnWrite = true,
   pendingProposalIds = [],
 } = {}) {
   const safeDrafts = Array.isArray(drafts) ? drafts : [];
@@ -1602,6 +1606,29 @@ export function renderWorkbenchVisualHtml({
     (t) => t && t.status !== 'archived'
   );
   const pendingCount = Array.isArray(pendingProposalIds) ? pendingProposalIds.length : 0;
+  const resolvedWritableDirs = Array.isArray(writableDirs)
+    ? writableDirs
+    : Array.isArray(dirsInfo?.writableDirs)
+      ? dirsInfo.writableDirs
+      : [defaultDir || 'orca_文章解读'];
+  const writableSet = new Set(resolvedWritableDirs);
+  const allTopDirs = Array.from(
+    new Set([
+      defaultDir || 'orca_文章解读',
+      ...resolvedWritableDirs,
+      ...((Array.isArray(dirsInfo?.dirs) ? dirsInfo.dirs : [])
+        .map((d) => String(d?.relDir || '').split('/')[0])
+        .filter(Boolean)),
+    ])
+  ).sort((a, b) => {
+    const aw = writableSet.has(a);
+    const bw = writableSet.has(b);
+    if (aw !== bw) return aw ? -1 : 1;
+    const ad = a === defaultDir;
+    const bd = b === defaultDir;
+    if (ad !== bd) return ad ? -1 : 1;
+    return a.localeCompare(b, 'zh-CN');
+  });
 
   const statBadges = [
     `<span class="badge badge-warn">草稿 ${Number(stats.drafts ?? safeDrafts.length)}</span>`,
@@ -1609,6 +1636,7 @@ export function renderWorkbenchVisualHtml({
     `<span class="badge badge-warn">待审 ${Number(stats.pendingReview ?? 0)}</span>`,
     `<span class="badge badge-ok">已入库 ${Number(stats.ingested ?? safeRecent.length)}</span>`,
     `<span class="badge">默认目录：${escapeHtml(defaultDir || 'orca_文章解读')}</span>`,
+    `<span class="badge badge-primary">🛡️ 可写 ${writableSet.size} · 其余只读</span>`,
     ...(pendingCount > 0 ? [`<span class="badge badge-primary">待确认修改 ${pendingCount}</span>`] : []),
   ].join('');
 
@@ -1709,6 +1737,26 @@ export function renderWorkbenchVisualHtml({
     )
     .join('');
 
+  const dirsPermHtml = allTopDirs
+    .map((dirName) => {
+      const isW = writableSet.has(dirName);
+      const isDef = dirName === defaultDir;
+      return `<div class="wb-item">
+        <div class="wb-item-title">${isW ? '📂' : '📁'} ${escapeHtml(dirName)}${isDef ? ' <span class="badge">默认</span>' : ''}</div>
+        <div class="wb-item-meta">
+          <span class="badge ${isW ? 'badge-primary' : ''}">${isW ? '✎ 可写（需确认）' : '🔒 只读'}</span>
+        </div>
+        <div class="cv-cmd-row">
+          ${
+            isW
+              ? `<button type="button" class="cv-cmd" data-cmd="设为只读 ${escapeHtml(dirName)}">🔒 设为只读</button>`
+              : `<button type="button" class="cv-cmd cv-cmd-primary" data-cmd="设为可写 ${escapeHtml(dirName)}">✎ 设为可写</button>`
+          }
+        </div>
+      </div>`;
+    })
+    .join('');
+
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1732,6 +1780,23 @@ export function renderWorkbenchVisualHtml({
     </div>
     ${draftsHtml}
   </section>
+
+  <details class="wb-fold">
+    <summary>🛡️ Obsidian 目录权限（可写 ${writableSet.size} · 其余只读${requireConfirmOnWrite ? ' · 写入需确认' : ''}）</summary>
+    <div class="wb-list">
+      <div class="wb-item">
+        <div class="wb-item-meta">
+          <span>Vault：${escapeHtml(vaultRoot || '已配置')}</span>
+          <span class="badge ${requireConfirmOnWrite ? 'badge-ok' : 'badge-warn'}">${requireConfirmOnWrite ? '✓ 写入前人工确认' : '已关闭强制确认'}</span>
+        </div>
+        <div class="cv-cmd-row">
+          <button type="button" class="cv-cmd" data-cmd="${requireConfirmOnWrite ? '关闭写入确认' : '开启写入确认'}">${requireConfirmOnWrite ? '关闭写入确认' : '✓ 开启写入确认'}</button>
+          <button type="button" class="cv-cmd" data-cmd="权限">查看权限详情</button>
+        </div>
+      </div>
+      ${dirsPermHtml}
+    </div>
+  </details>
 
   <details class="wb-fold"${safeDrafts.length === 0 ? ' open' : ''}>
     <summary>📚 最近已入库（${safeRecent.length}）</summary>
@@ -1820,6 +1885,7 @@ export async function writeChatVisualFile(config, payload = {}) {
       .slice(0, 6);
     const templates = listTemplates(config).filter((t) => t.status !== 'archived');
     const sourcesSnapshot = listSourcesWithStatus(config);
+    const dirsInfo = listVaultDirs(config);
     const displayTitle = payload.title ? String(payload.title).trim() : '📱 手机研读工作台';
     const html = renderWorkbenchVisualHtml({
       title: displayTitle,
@@ -1831,6 +1897,10 @@ export async function writeChatVisualFile(config, payload = {}) {
       defaultTemplateVersion: config.defaultTemplateVersion || '',
       sourcesSnapshot,
       defaultDir: config.defaultDir || 'orca_文章解读',
+      vaultRoot: config.vaultRoot || '',
+      dirsInfo,
+      writableDirs: dirsInfo.writableDirs,
+      requireConfirmOnWrite: config.requireConfirmOnWrite !== false,
       pendingProposalIds: Array.isArray(payload.pendingProposalIds) ? payload.pendingProposalIds : [],
     });
     const rand = crypto.randomBytes(2).toString('hex');

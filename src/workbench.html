@@ -2069,6 +2069,141 @@
       }
       .confirm-toggle-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--fg); }
       .confirm-toggle-row input[type="checkbox"] { width: 14px; height: 14px; min-height: 14px !important; margin: 0; accent-color: var(--accent); }
+
+      /* Obsidian Directory Permission Manager (Desktop + Mobile responsive) */
+      .perm-box {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+      }
+      .perm-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .perm-title {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--fg);
+      }
+      .perm-sub {
+        font-size: 10.5px;
+        color: var(--muted);
+        line-height: 1.4;
+      }
+      .perm-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        max-height: 220px;
+        overflow-y: auto;
+      }
+      .perm-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 4px 7px;
+        min-height: 30px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+      }
+      .perm-row.writable {
+        border-color: var(--accent-border);
+        background: var(--accent-soft);
+      }
+      .perm-dir-info {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+      .perm-dir-name {
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--fg);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .perm-toggle-btn {
+        flex-shrink: 0;
+        font-size: 11px;
+        padding: 2px 9px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--muted-bg);
+        color: var(--muted);
+        cursor: pointer;
+        font-weight: 500;
+      }
+      .perm-toggle-btn.writable {
+        border-color: var(--accent-border);
+        background: var(--accent);
+        color: #fff;
+      }
+      .tree-perm-icon {
+        font-size: 10.5px;
+        opacity: 0.72;
+        flex-shrink: 0;
+      }
+      .tree-perm-icon.writable {
+        color: var(--accent);
+        opacity: 1;
+      }
+      html.is-mobile .perm-box {
+        padding: 10px;
+        gap: 8px;
+      }
+      html.is-mobile .perm-title {
+        font-size: 13px;
+      }
+      html.is-mobile .perm-sub {
+        font-size: 12px;
+      }
+      html.is-mobile .perm-list {
+        max-height: none;
+        gap: 6px;
+      }
+      html.is-mobile .perm-row {
+        min-height: 44px;
+        padding: 7px 10px;
+      }
+      html.is-mobile .perm-dir-name {
+        font-size: 13.5px;
+        white-space: normal;
+        word-break: break-word;
+      }
+      html.is-mobile .perm-toggle-btn {
+        min-height: 34px;
+        padding: 6px 12px;
+        font-size: 12.5px;
+      }
+      html.is-mobile details.fold input,
+      html.is-mobile details.fold select {
+        min-height: 40px;
+        font-size: 14px;
+      }
+      html.is-mobile details.fold .row.nowrap {
+        flex-wrap: wrap;
+      }
+      html.is-mobile details.fold .confirm-toggle-row {
+        padding: 9px 10px;
+        font-size: 13px;
+      }
+      html.is-mobile details.fold .confirm-toggle-row input[type="checkbox"] {
+        width: 18px;
+        height: 18px;
+        min-height: 18px !important;
+      }
       [hidden] { display: none !important; }
     </style>
   </head>

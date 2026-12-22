@@ -7,11 +7,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const PLUGIN_ROOT = path.resolve(__dirname, '..', '..');
-export const REPO_ROOT =
-  fs.existsSync(path.join(PLUGIN_ROOT, 'orca-plugin.json')) &&
-  fs.existsSync(path.join(PLUGIN_ROOT, 'package.json'))
-    ? PLUGIN_ROOT
-    : path.resolve(__dirname, '..', '..', '..');
+export const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 export const DEFAULT_DIR = 'orca_文章解读';
 
 export function expandHomePath(inputPath) {
@@ -284,6 +280,87 @@ function dedupeScanDirs(scanDirs, defaultDir) {
   return result;
 }
 
+const FORBIDDEN_TOP_DIRS = new Set(['.obsidian', '.trash', '.git']);
+
+function isForbiddenRelDir(relDir) {
+  const norm = String(relDir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const top = norm.split('/')[0] || '';
+  return FORBIDDEN_TOP_DIRS.has(top);
+}
+
+function dedupeWritableDirs(writableDirs, fallbackDefaultDir) {
+  const source = Array.isArray(writableDirs)
+    ? writableDirs
+    : fallbackDefaultDir
+      ? [fallbackDefaultDir]
+      : [];
+  const seen = new Set();
+  const result = [];
+  for (const entry of source) {
+    if (typeof entry !== 'string' || !entry.trim()) continue;
+    let normalized;
+    try {
+      normalized = normalizeRelDir(entry);
+    } catch {
+      continue;
+    }
+    if (isForbiddenRelDir(normalized)) continue;
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
+export function getObsidianGuardPolicyPath() {
+  if (process.env.OBSIDIAN_GUARD_POLICY) {
+    return path.resolve(expandHomePath(process.env.OBSIDIAN_GUARD_POLICY));
+  }
+  return path.join(os.homedir(), '.gemini', 'config', 'plugins', 'obsidian-guard', 'policy.json');
+}
+
+export function isDirWritable(config, relDir) {
+  if (typeof relDir !== 'string' || !relDir.trim()) return false;
+  let normalized;
+  try {
+    normalized = normalizeRelDir(relDir);
+  } catch {
+    return false;
+  }
+  if (isForbiddenRelDir(normalized)) return false;
+  const writableList = dedupeWritableDirs(config?.writableDirs, config?.defaultDir || DEFAULT_DIR);
+  return writableList.some((w) => normalized === w || normalized.startsWith(`${w}/`));
+}
+
+export function syncObsidianGuardPolicy(config, { policyPath } = {}) {
+  // Never mutate user's real guard policy during automated test runs unless explicitly requested
+  if (process.env.NODE_TEST_CONTEXT && !policyPath && !process.env.OBSIDIAN_GUARD_POLICY) {
+    return { synced: false, skipped: true, policyPath: getObsidianGuardPolicyPath() };
+  }
+  const target = policyPath ? path.resolve(expandHomePath(policyPath)) : getObsidianGuardPolicyPath();
+  const writableDirs = dedupeWritableDirs(config?.writableDirs, config?.defaultDir || DEFAULT_DIR);
+  const payload = {
+    vaultRoot: path.resolve(expandHomePath(config?.vaultRoot || DEFAULT_VAULT_ROOT)),
+    writableDirs,
+    requireHumanConfirm: config?.requireConfirmOnWrite !== false,
+    updatedAt: new Date().toISOString(),
+    syncedFrom: 'research-reader-studio',
+  };
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const tmpPath = path.join(
+      path.dirname(target),
+      `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`
+    );
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmpPath, target);
+    return { synced: true, policyPath: target, policy: payload };
+  } catch (err) {
+    return { synced: false, policyPath: target, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export function buildDefaultConfig() {
   const discovered = discoverObsidianVaults();
   const dataDir = getUserDataDir();
@@ -292,6 +369,8 @@ export function buildDefaultConfig() {
     vaultRoot: discovered[0]?.path || path.join(os.homedir(), 'Documents', 'ResearchVault'),
     defaultDir: DEFAULT_DIR,
     scanDirs: [DEFAULT_DIR],
+    writableDirs: [DEFAULT_DIR],
+    requireConfirmOnWrite: true,
     draftsDir: path.join(dataDir, 'drafts'),
     templatesDir: path.join(dataDir, 'templates'),
     coreDir: path.join(kitDir, 'core'),
@@ -360,6 +439,14 @@ export function loadConfig(configPath, overrides = {}) {
       ? fileConfig.scanDirs
       : defaults.scanDirs;
   const scanDirs = dedupeScanDirs(rawScanDirs, defaultDir);
+  const rawWritableDirs = Array.isArray(overrides?.writableDirs)
+    ? overrides.writableDirs
+    : Array.isArray(fileConfig.writableDirs)
+      ? fileConfig.writableDirs
+      : undefined;
+  const writableDirs = dedupeWritableDirs(rawWritableDirs, defaultDir);
+  const requireConfirmOnWrite =
+    typeof merged.requireConfirmOnWrite === 'boolean' ? merged.requireConfirmOnWrite : true;
   const attachmentMode = merged.attachmentMode === 'vault-wiki' ? 'vault-wiki' : 'relative';
   const archiveDirName = normalizeRelDir(
     typeof merged.archiveDirName === 'string' && merged.archiveDirName.trim()
@@ -391,6 +478,8 @@ export function loadConfig(configPath, overrides = {}) {
     vaultRoot: resolveMaybeRelative(merged.vaultRoot, baseDir, defaults.vaultRoot),
     defaultDir,
     scanDirs,
+    writableDirs,
+    requireConfirmOnWrite,
     draftsDir: resolveMaybeRelative(merged.draftsDir, baseDir, defaults.draftsDir),
     templatesDir: resolveMaybeRelative(merged.templatesDir, baseDir, defaults.templatesDir),
     coreDir: resolveMaybeRelative(merged.coreDir, baseDir, defaults.coreDir),
@@ -429,6 +518,11 @@ export function saveConfig(configPath, nextConfig) {
     vaultRoot: path.resolve(expandHomePath(nextConfig.vaultRoot || defaults.vaultRoot)),
     defaultDir,
     scanDirs: dedupeScanDirs(nextConfig.scanDirs, defaultDir),
+    writableDirs: dedupeWritableDirs(nextConfig.writableDirs, defaultDir),
+    requireConfirmOnWrite:
+      typeof nextConfig.requireConfirmOnWrite === 'boolean'
+        ? nextConfig.requireConfirmOnWrite
+        : true,
     draftsDir: path.resolve(expandHomePath(nextConfig.draftsDir || defaults.draftsDir)),
     templatesDir: path.resolve(expandHomePath(nextConfig.templatesDir || defaults.templatesDir)),
     coreDir: path.resolve(expandHomePath(nextConfig.coreDir || defaults.coreDir)),
@@ -456,6 +550,7 @@ export function saveConfig(configPath, nextConfig) {
   );
   fs.writeFileSync(tmpPath, JSON.stringify(serializable, null, 2) + '\n', 'utf8');
   fs.renameSync(tmpPath, target);
+  syncObsidianGuardPolicy(serializable);
   return serializable;
 }
 
@@ -495,6 +590,24 @@ export function updateStorageConfig(
     : vaultChanged
       ? [nextDefaultDir]
       : dedupeScanDirs(base.scanDirs, nextDefaultDir);
+  const nextWritableDirs = Array.isArray(patch.writableDirs)
+    ? dedupeWritableDirs(patch.writableDirs, nextDefaultDir)
+    : vaultChanged
+      ? [nextDefaultDir]
+      : dedupeWritableDirs(
+          Array.isArray(base.writableDirs)
+            ? (patch.defaultDir && !base.writableDirs.includes(nextDefaultDir)
+                ? [...base.writableDirs, nextDefaultDir]
+                : base.writableDirs)
+            : undefined,
+          nextDefaultDir
+        );
+  const nextRequireConfirmOnWrite =
+    typeof patch.requireConfirmOnWrite === 'boolean'
+      ? patch.requireConfirmOnWrite
+      : typeof base.requireConfirmOnWrite === 'boolean'
+        ? base.requireConfirmOnWrite
+        : true;
 
   const nextDraftsDir =
     typeof patch.draftsDir === 'string' && patch.draftsDir.trim()
@@ -535,6 +648,8 @@ export function updateStorageConfig(
     vaultRoot: nextVault,
     defaultDir: nextDefaultDir,
     scanDirs: nextScanDirs,
+    writableDirs: nextWritableDirs,
+    requireConfirmOnWrite: nextRequireConfirmOnWrite,
     draftsDir: nextDraftsDir,
     templatesDir: nextTemplatesDir,
     inboxPath: nextInboxPath,
@@ -564,10 +679,11 @@ export function listVaultDirs(config) {
   const vaultRoot = path.resolve(config.vaultRoot);
   const archiveName = config.archiveDirName || '_archive';
   const scanSet = new Set(dedupeScanDirs(config.scanDirs, config.defaultDir));
+  const writableList = dedupeWritableDirs(config.writableDirs, config.defaultDir);
   const defaultDir = normalizeRelDir(config.defaultDir);
   const found = new Map();
 
-  for (const rel of scanSet) {
+  for (const rel of new Set([...scanSet, ...writableList])) {
     const absPath = path.join(vaultRoot, rel);
     let exists = false;
     try {
@@ -581,7 +697,8 @@ export function listVaultDirs(config) {
       absPath,
       exists,
       isDefault: rel === defaultDir,
-      inScanDirs: true,
+      inScanDirs: scanSet.has(rel),
+      writable: isDirWritable({ writableDirs: writableList, defaultDir }, rel),
     });
   }
 
@@ -614,6 +731,7 @@ export function listVaultDirs(config) {
           exists: true,
           isDefault: childRel === defaultDir,
           inScanDirs: scanSet.has(childRel),
+          writable: isDirWritable({ writableDirs: writableList, defaultDir }, childRel),
         });
       } else {
         found.get(childRel).exists = true;
@@ -636,6 +754,8 @@ export function listVaultDirs(config) {
     vaultRoot,
     defaultDir,
     scanDirs: Array.from(scanSet),
+    writableDirs: writableList,
+    requireConfirmOnWrite: config.requireConfirmOnWrite !== false,
     dirs,
   };
 }
@@ -777,6 +897,65 @@ export function toggleScanDir(config, relDir, enabled, { configPath } = {}) {
     relDir: normalized,
     enabled: Boolean(enabled),
     scanDirs: nextConfig.scanDirs,
+    config: nextConfig,
+  };
+}
+
+export function toggleWritableDir(config, relDir, enabled, { configPath, policyPath } = {}) {
+  const normalized = normalizeRelDir(relDir);
+  if (isForbiddenRelDir(normalized)) {
+    throw makeError('FORBIDDEN_DIR', `禁止为系统/回收站目录开放写入权限：${normalized}`);
+  }
+  const absPath = path.join(config.vaultRoot, normalized);
+  assertWithinRoot(absPath, config.vaultRoot);
+
+  const currentWritable = dedupeWritableDirs(config.writableDirs, config.defaultDir);
+  let nextWritable;
+  if (enabled) {
+    nextWritable = dedupeWritableDirs([...currentWritable, normalized], config.defaultDir);
+  } else {
+    nextWritable = currentWritable.filter((item) => item !== normalized);
+  }
+
+  let nextConfig = {
+    ...config,
+    writableDirs: nextWritable,
+  };
+
+  if (configPath) {
+    nextConfig = saveConfig(configPath, nextConfig);
+  }
+  const policySync = syncObsidianGuardPolicy(nextConfig, { policyPath });
+
+  return {
+    ok: true,
+    relDir: normalized,
+    writable: Boolean(enabled),
+    writableDirs: nextConfig.writableDirs,
+    requireConfirmOnWrite: nextConfig.requireConfirmOnWrite !== false,
+    policySynced: Boolean(policySync.synced),
+    policyPath: policySync.policyPath,
+    config: nextConfig,
+  };
+}
+
+export function setRequireConfirmOnWrite(config, enabled, { configPath, policyPath } = {}) {
+  let nextConfig = {
+    ...config,
+    requireConfirmOnWrite: Boolean(enabled),
+  };
+
+  if (configPath) {
+    nextConfig = saveConfig(configPath, nextConfig);
+  }
+  const policySync = syncObsidianGuardPolicy(nextConfig, { policyPath });
+
+  return {
+    ok: true,
+    requireConfirmOnWrite: Boolean(nextConfig.requireConfirmOnWrite),
+    writableDirs: dedupeWritableDirs(nextConfig.writableDirs, nextConfig.defaultDir),
+    policySynced: Boolean(policySync.synced),
+    policyPath: policySync.policyPath,
     config: nextConfig,
   };
 }

@@ -24,6 +24,7 @@ import {
   getArticleById,
   getBridgeDir,
   getLibraryStats,
+  getObsidianGuardPolicyPath,
   getPendingProposal,
   getTemplate,
   getUserConfigPath,
@@ -56,13 +57,16 @@ import {
   setConfirmTemplateBeforeRun,
   setDefaultDir,
   setDefaultTemplate,
+  setRequireConfirmOnWrite,
   setTemplateStatus,
   setUserSecret,
   splitFrontmatter,
   syncBridgeToSource,
+  syncObsidianGuardPolicy,
   syncSourceToBridge,
   testSourceConnectivity,
   toggleScanDir,
+  toggleWritableDir,
   updateBridgeMappingSource,
   updateResearchSettings,
   updateStorageConfig,
@@ -586,10 +590,16 @@ function errorCode(err: unknown): string {
 }
 
 function toSnapshotConfig(config: ResearchConfig, defaultAgent: string): SnapshotConfig {
+  const writableDirs = Array.isArray(config.writableDirs)
+    ? [...config.writableDirs]
+    : [config.defaultDir];
   return {
     vaultRoot: config.vaultRoot,
     defaultDir: config.defaultDir,
     scanDirs: [...config.scanDirs],
+    writableDirs,
+    requireConfirmOnWrite: config.requireConfirmOnWrite !== false,
+    guardPolicyPath: getObsidianGuardPolicyPath(),
     draftsDir: config.draftsDir,
     templatesDir: config.templatesDir,
     inboxPath: config.inboxPath,
@@ -622,6 +632,15 @@ function maybeSyncSharedConfig(
       vaultRoot: nextConfig.vaultRoot,
       defaultDir: nextConfig.defaultDir,
       scanDirs: [...nextConfig.scanDirs],
+      writableDirs: Array.isArray(nextConfig.writableDirs)
+        ? [...nextConfig.writableDirs]
+        : Array.isArray(diskConfig.writableDirs)
+          ? [...diskConfig.writableDirs]
+          : [nextConfig.defaultDir],
+      requireConfirmOnWrite:
+        typeof nextConfig.requireConfirmOnWrite === 'boolean'
+          ? nextConfig.requireConfirmOnWrite
+          : diskConfig.requireConfirmOnWrite !== false,
       draftsDir: nextConfig.draftsDir,
       templatesDir: nextConfig.templatesDir,
       inboxPath: nextConfig.inboxPath,
@@ -638,6 +657,7 @@ function maybeSyncSharedConfig(
     );
     fs.writeFileSync(tmpPath, JSON.stringify(merged, null, 2) + '\n', 'utf8');
     fs.renameSync(tmpPath, targetPath);
+    syncObsidianGuardPolicy(merged);
   } catch (err) {
     orca.log(`shared config sync skipped: ${errorMessage(err)}`);
   }
@@ -1966,6 +1986,68 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     })
   );
+  // Panel Request 19b: dirs.toggleWritable (Obsidian directory write/read-only permission)
+  disposables.push(
+    orca.panels.handle('dirs.toggleWritable', async (input) => {
+      const { config, configPath } = await resolveRuntimeConfig(orca);
+      try {
+        const persistPath = process.env.NODE_TEST_CONTEXT ? undefined : configPath || getUserConfigPath();
+        const res = toggleWritableDir(config, input.relDir, Boolean(input.writable), {
+          configPath: persistPath,
+        });
+        maybeSyncSharedConfig(orca, config, res.config);
+        await broadcastLibraryChange(orca, getLibraryStats(res.config), res.config);
+        return {
+          ok: true,
+          relDir: res.relDir,
+          writable: res.writable,
+          writableDirs: res.writableDirs,
+          requireConfirmOnWrite: res.requireConfirmOnWrite,
+          policySynced: res.policySynced,
+          message: res.writable
+            ? `已开放「${res.relDir}」操作权限（可写 · 仍需人工确认）`
+            : `已将「${res.relDir}」锁定为只读`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          code: errorCode(err),
+          message: errorMessage(err),
+        };
+      }
+    })
+  );
+
+  // Panel Request 19c: config.setRequireConfirm (toggle human confirmation gate on Obsidian writes)
+  disposables.push(
+    orca.panels.handle('config.setRequireConfirm', async (input) => {
+      const { config, configPath } = await resolveRuntimeConfig(orca);
+      try {
+        const persistPath = process.env.NODE_TEST_CONTEXT ? undefined : configPath || getUserConfigPath();
+        const res = setRequireConfirmOnWrite(config, Boolean(input?.enabled), {
+          configPath: persistPath,
+        });
+        maybeSyncSharedConfig(orca, config, res.config);
+        await broadcastLibraryChange(orca, getLibraryStats(res.config), res.config);
+        return {
+          ok: true,
+          requireConfirmOnWrite: res.requireConfirmOnWrite,
+          writableDirs: res.writableDirs,
+          policySynced: res.policySynced,
+          message: res.requireConfirmOnWrite
+            ? '已开启「智能体写入 Obsidian 前强制人工确认」（已同步 Hook）'
+            : '已关闭强制人工确认（仅允许可写白名单目录写入）',
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          code: errorCode(err),
+          message: errorMessage(err),
+        };
+      }
+    })
+  );
+
   // Panel Request 20: article.openReviewEditor (unified via editor.openTarget)
   disposables.push(
     orca.panels.handle('article.openReviewEditor', async (input) => {

@@ -18,6 +18,8 @@ export interface ResearchConfig {
   vaultRoot: string;
   defaultDir: string;
   scanDirs: string[];
+  writableDirs?: string[];
+  requireConfirmOnWrite?: boolean;
   draftsDir: string;
   templatesDir: string;
   coreDir: string;
@@ -136,12 +138,15 @@ export interface VaultDirEntry {
   exists: boolean;
   isDefault: boolean;
   inScanDirs: boolean;
+  writable: boolean;
 }
 
 export interface ListVaultDirsResult {
   vaultRoot: string;
   defaultDir: string;
   scanDirs: string[];
+  writableDirs: string[];
+  requireConfirmOnWrite: boolean;
   dirs: VaultDirEntry[];
 }
 
@@ -460,6 +465,39 @@ export function toggleScanDir(
   relDir: string;
   enabled: boolean;
   scanDirs: string[];
+  config: ResearchConfig;
+};
+export function getObsidianGuardPolicyPath(): string;
+export function isDirWritable(config: ResearchConfig, relDir: string): boolean;
+export function syncObsidianGuardPolicy(
+  config: ResearchConfig,
+  options?: { policyPath?: string }
+): { synced: boolean; skipped?: boolean; policyPath: string; error?: string };
+export function toggleWritableDir(
+  config: ResearchConfig,
+  relDir: string,
+  enabled: boolean,
+  options?: { configPath?: string; policyPath?: string }
+): {
+  ok: true;
+  relDir: string;
+  writable: boolean;
+  writableDirs: string[];
+  requireConfirmOnWrite: boolean;
+  policySynced: boolean;
+  policyPath: string;
+  config: ResearchConfig;
+};
+export function setRequireConfirmOnWrite(
+  config: ResearchConfig,
+  enabled: boolean,
+  options?: { configPath?: string; policyPath?: string }
+): {
+  ok: true;
+  requireConfirmOnWrite: boolean;
+  writableDirs: string[];
+  policySynced: boolean;
+  policyPath: string;
   config: ResearchConfig;
 };
 

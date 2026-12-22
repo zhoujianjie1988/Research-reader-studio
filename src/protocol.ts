@@ -67,6 +67,9 @@ export interface SnapshotConfig {
   vaultRoot: string;
   defaultDir: string;
   scanDirs: string[];
+  writableDirs: string[];
+  requireConfirmOnWrite: boolean;
+  guardPolicyPath: string;
   draftsDir: string;
   templatesDir: string;
   inboxPath: string;
@@ -387,6 +390,35 @@ export interface DirsToggleScanOutput {
   relDir?: string;
   enabled?: boolean;
   scanDirs?: string[];
+  message: string;
+}
+
+export interface DirsToggleWritableInput {
+  relDir: string;
+  writable: boolean;
+}
+
+export interface DirsToggleWritableOutput {
+  ok: boolean;
+  code?: string;
+  relDir?: string;
+  writable?: boolean;
+  writableDirs?: string[];
+  requireConfirmOnWrite?: boolean;
+  policySynced?: boolean;
+  message: string;
+}
+
+export interface ConfigSetRequireConfirmInput {
+  enabled: boolean;
+}
+
+export interface ConfigSetRequireConfirmOutput {
+  ok: boolean;
+  code?: string;
+  requireConfirmOnWrite?: boolean;
+  writableDirs?: string[];
+  policySynced?: boolean;
   message: string;
 }
 
@@ -1026,6 +1058,14 @@ declare module 'orca' {
     'dirs.toggleScan': {
       input: DirsToggleScanInput;
       output: DirsToggleScanOutput;
+    };
+    'dirs.toggleWritable': {
+      input: DirsToggleWritableInput;
+      output: DirsToggleWritableOutput;
+    };
+    'config.setRequireConfirm': {
+      input: ConfigSetRequireConfirmInput;
+      output: ConfigSetRequireConfirmOutput;
     };
     'article.openReviewEditor': {
       input: OpenReviewEditorInput;
