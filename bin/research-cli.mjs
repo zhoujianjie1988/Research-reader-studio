@@ -19,6 +19,7 @@ import {
   fetchUrlReadable,
   getArticleById,
   getLibraryStats,
+  getSyncPasswordStatus,
   getTemplate,
   ingestArticle,
   lintMarkdown,
@@ -39,6 +40,7 @@ import {
   renameDraft,
   resolveDefaultConfigPath,
   resolveValidActiveContext,
+  runFileSync,
   saveActiveEditorContext,
   scanLibrary,
   searchArxiv,
@@ -55,6 +57,7 @@ import {
   setTemplateStatus,
   setUserSecret,
   testSourceConnectivity,
+  testSyncConnection,
   toggleWritableDir,
   updateInboxItem,
   updateResearchSettings,
@@ -200,6 +203,9 @@ Commands:
   dirs set-default --dir <relDir> [--no-scan]
   dirs set-writable --dir <relDir> --writable true|false
   dirs set-confirm --enabled true|false
+  sync status
+  sync test
+  sync run [--dry-run]
   vault list [--dir <relDir>] [--query <q>] [--limit <n>]
   vault read <relPath> [--max-chars <n>]
   vault search <query> [--dir <relDir>] [--limit <n>]
@@ -731,6 +737,20 @@ async function main() {
     result = setRequireConfirmOnWrite(config, enabled, {
       configPath,
     });
+  } else if (group === 'sync' && action === 'status') {
+    const pw = getSyncPasswordStatus(config.syncConfig);
+    result = {
+      ok: true,
+      workspaceRoot: config.vaultRoot,
+      workspaceHost: config.workspaceHost,
+      syncConfig: config.syncConfig,
+      syncPasswordConfigured: pw.configured,
+      syncPasswordMasked: pw.masked,
+    };
+  } else if (group === 'sync' && action === 'test') {
+    result = await testSyncConnection(config);
+  } else if (group === 'sync' && action === 'run') {
+    result = await runFileSync(config, {}, { configPath, dryRun: Boolean(flags['dry-run']) });
   } else if (group === 'vault' && action === 'list') {
     const limitNum = flags.limit && flags.limit !== true ? Number(flags.limit) : undefined;
     result = {

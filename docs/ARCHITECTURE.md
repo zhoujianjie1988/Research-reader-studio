@@ -9,8 +9,10 @@
    - Orthogonal tri-state model: `ingested` (`false` | `true`), `read_status` (`unread` | `reading` | `read`), and `review_status` (`pending` | `reviewed` | `needs_revision`).
    - Deterministic SHA-256 conflict detection (`CONFLICT_EXTERNAL_EDIT`) and protected `<!-- USER_NOTES_START -->...<!-- USER_NOTES_END -->` zone enforcement.
    - Sandbox path validation blocking traversal, absolute escape, and escaping symlinks.
-   - Directory-level write/read-only ACL (`writableDirs` + `requireConfirmOnWrite`, defaulting to `defaultDir` only, blocking `.obsidian`/`.trash`/`.git`) with atomic sync to `obsidian-guard/policy.json` (`syncObsidianGuardPolicy`).
-   - Offline Markdown / MathML / dual-theme Mermaid SVG chat visual renderer (`src/core/chat_visual.mjs`), including mobile workbench directory permission controls.
+   - Unified workspace directory model (`workspaceHost`: local `127.0.0.1` or remote host) with atomic sync to `obsidian-guard/policy.json` (1-step confirm inside workspace, 2-step confirm + risk warning for directory creation or outer-vault writes; remote permissions delegated to cloud account).
+   - Zero-dependency incremental SSH + `rsync` file sync engine (`src/core/file_sync.mjs`, supporting `push` / `pull` / `bidirectional`, scheduled intervals, `0600` `SSH_ASKPASS` credential isolation, and root-path delete protection).
+   - Read-only local reference retrieval scoping in `src/core/sources.mjs` (`local_vault` configurable `localPath` + `readOnlyDirs` chips).
+   - Offline Markdown / MathML / dual-theme Mermaid SVG chat visual renderer (`src/core/chat_visual.mjs`), including mobile work-directory & file-sync status card.
    - Versioned template management with Copy-on-Write protection for bundled blueprints (`kit/templates/`).
    - Isolated local secrets store (`~/.config/research-reader/secrets.json`, mode `0600`).
 
@@ -21,7 +23,7 @@
    - `dsh/index.cjs` + `cordis.patch.yml`: DeepSeek Harness plugin entrypoint registering the same 39 tools and protocol prompt.
 
 3. **Orca UI Layer (`src/worker.ts`, `src/workbench/`, `src/editor/`)**
-   - `workbench` panel: manages library/drafts, Obsidian Vault path & directory permissions (`dirs.toggleWritable`, `config.setRequireConfirm`) across desktop and touch-optimized mobile layouts, templates, and speed-first retrieval sources.
+   - `workbench` panel: manages workspace-root tree view, work-directory & incremental file sync (`sync.save`, `sync.test`, `sync.run`, quick sync button), read-only `local_vault` source path refinement, templates, and speed-first retrieval sources across desktop narrow sidebars and touch-optimized mobile drawers.
    - `review-editor` custom editor: unified Markdown review & source view with inline editing, unified diff approval, and `editor.notifyFocused` active-context sync.
    - Transparent `.research-bridge/` sync (gitignored) keeps Vault notes and bundled templates editable without mutating workspace layout.
 

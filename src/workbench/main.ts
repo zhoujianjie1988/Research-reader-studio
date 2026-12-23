@@ -2,6 +2,7 @@ import type {
   ArticleRecord,
   ArticleSectionItem,
   AttachmentMode,
+  FileSyncConfig,
   LibrarySnapshot,
   LintResult,
   PendingPatchProposal,
@@ -12,8 +13,10 @@ import type {
   ReviewStatus,
   SourceKind,
   SourceTriggerMode,
+  SyncDirection,
   TemplateListItem,
   VaultFileEntry,
+  WorkspaceHostConfig,
 } from '../protocol';
 import {
   appendNoteToBody,
@@ -162,14 +165,34 @@ const state: {
   activeProposal: PendingPatchProposal | null;
   editingBlockId: string | null;
   lintResult: LintResult | null;
-  // Storage config editor state
+  // Storage & Sync config editor state
   settingsOpen: boolean;
+  advEnvOpen: boolean;
   storageDirty: boolean;
   storageVaultRoot: string;
   storageDefaultDir: string;
   storageDraftsDir: string;
   storageAttachmentMode: AttachmentMode;
   storageDefaultAgent: string;
+  storageWsMode: 'local' | 'remote';
+  storageWsHost: string;
+  storageWsPort: string;
+  storageWsUser: string;
+  storageWsRemotePath: string;
+  syncDirty: boolean;
+  syncEnabled: boolean;
+  syncDirection: SyncDirection;
+  syncIntervalMinutes: number;
+  syncRemoteHost: string;
+  syncRemotePort: string;
+  syncRemoteUser: string;
+  syncRemotePath: string;
+  syncAuthType: 'password' | 'key';
+  syncPasswordInput: string;
+  syncDeleteExtra: boolean;
+  syncTesting: boolean;
+  syncRunning: boolean;
+  syncFeedback: { ok: boolean; message: string } | null;
   // Floating selection popover
   selText: string;
   selAnchorRect: { top: number; left: number; bottom: number } | null;
@@ -193,6 +216,8 @@ const state: {
   configuringSourceId: string | null;
   cfgApiKey: string;
   cfgEndpoint: string;
+  cfgLocalPath: string;
+  cfgReadOnlyDirs: string[];
   cfgTriggerMode: SourceTriggerMode;
   cfgNotes: string;
   cfgSaving: boolean;
@@ -232,7 +257,7 @@ const state: {
   filterIngested: 'all',
   filterRead: 'all',
   filterReview: 'all',
-  expandedDirs: new Set(['drafts']),
+  expandedDirs: new Set(['drafts', '__ws_root__']),
   expandedInit: false,
   selectedDir: null,
   selectedTemplateKey: '',
@@ -259,12 +284,32 @@ const state: {
   editingBlockId: null,
   lintResult: null,
   settingsOpen: false,
+  advEnvOpen: false,
   storageDirty: false,
   storageVaultRoot: '',
   storageDefaultDir: '',
   storageDraftsDir: '',
   storageAttachmentMode: 'relative',
   storageDefaultAgent: 'auto',
+  storageWsMode: 'local',
+  storageWsHost: '127.0.0.1',
+  storageWsPort: '22',
+  storageWsUser: '',
+  storageWsRemotePath: '',
+  syncDirty: false,
+  syncEnabled: false,
+  syncDirection: 'push',
+  syncIntervalMinutes: 0,
+  syncRemoteHost: '',
+  syncRemotePort: '22',
+  syncRemoteUser: 'root',
+  syncRemotePath: '',
+  syncAuthType: 'password',
+  syncPasswordInput: '',
+  syncDeleteExtra: false,
+  syncTesting: false,
+  syncRunning: false,
+  syncFeedback: null,
   selText: '',
   selAnchorRect: null,
   popoverInput: '',
@@ -284,6 +329,8 @@ const state: {
   configuringSourceId: null,
   cfgApiKey: '',
   cfgEndpoint: '',
+  cfgLocalPath: '',
+  cfgReadOnlyDirs: [],
   cfgTriggerMode: 'always',
   cfgNotes: '',
   cfgSaving: false,
@@ -687,6 +734,7 @@ async function loadSnapshot(options?: { silent?: boolean; detectNew?: boolean })
 
     if (!state.expandedInit) {
       state.expandedDirs.add('drafts');
+      state.expandedDirs.add('__ws_root__');
       state.expandedDirs.add(snap.config.defaultDir);
       state.expandedInit = true;
     }
@@ -697,6 +745,25 @@ async function loadSnapshot(options?: { silent?: boolean; detectNew?: boolean })
       state.storageDraftsDir = snap.config.draftsDir;
       state.storageAttachmentMode = snap.config.attachmentMode;
       state.storageDefaultAgent = snap.config.defaultAgent || 'auto';
+      const ws: Partial<WorkspaceHostConfig> = snap.config.workspaceHost || {};
+      state.storageWsMode = ws.mode === 'remote' ? 'remote' : 'local';
+      state.storageWsHost = ws.host || '127.0.0.1';
+      state.storageWsPort = String(ws.port || 22);
+      state.storageWsUser = ws.user || '';
+      state.storageWsRemotePath = ws.remotePath || '';
+    }
+    if (!state.syncDirty) {
+      const sc: Partial<FileSyncConfig> = snap.config.syncConfig || {};
+      state.syncEnabled = Boolean(sc.enabled);
+      state.syncDirection =
+        sc.direction === 'pull' || sc.direction === 'bidirectional' ? sc.direction : 'push';
+      state.syncIntervalMinutes = Number(sc.intervalMinutes || 0);
+      state.syncRemoteHost = sc.remoteHost || '';
+      state.syncRemotePort = String(sc.remotePort || 22);
+      state.syncRemoteUser = sc.remoteUser || 'root';
+      state.syncRemotePath = sc.remotePath || '';
+      state.syncAuthType = sc.authType === 'key' ? 'key' : 'password';
+      state.syncDeleteExtra = Boolean(sc.deleteExtra);
     }
     if (!snap.vaultExists) {
       state.settingsOpen = true;
@@ -1242,12 +1309,12 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
   // First-Run Onboarding Banner if vault directory does not exist yet
   if (!snap.vaultExists) {
     const ob = el('div', 'onboarding-card');
-    ob.appendChild(el('div', 'card-title', '首次使用引导：绑定你的知识库目录'));
+    ob.appendChild(el('div', 'card-title', '首次使用引导：配置工作目录'));
     ob.appendChild(
       el(
         'div',
         'card-sub',
-        '请在下方「存储路径与环境配置」中选择自动探测到的 Obsidian Vault，或填写任意本地 Markdown 文件夹路径（无需安装 Obsidian 也可使用）。'
+        '请在下方「工作目录与文件同步」中填写本机或云端工作目录路径，保存后即可开始研读与同步。'
       )
     );
     container.appendChild(ob);
@@ -1255,7 +1322,7 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
 
   const search = el('input');
   search.type = 'search';
-  search.placeholder = state.isMobile ? '搜索文章或 Obsidian 笔记…' : '搜索研读文章或 Obsidian 已有笔记…';
+  search.placeholder = state.isMobile ? '搜索工作目录文档…' : '搜索当前工作目录的文档与笔记…';
   search.value = state.searchQuery;
   search.addEventListener('input', () => {
     state.searchQuery = search.value;
@@ -1362,7 +1429,7 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
     row.appendChild(el('span', 'tree-caret', '·'));
     row.appendChild(el('span', '', '📝'));
     row.appendChild(el('span', 'tree-label', file.title || file.fileName));
-    row.appendChild(el('span', 'badge native', 'Vault'));
+    row.appendChild(el('span', 'badge native', '文档'));
     row.title = file.relPath;
     row.addEventListener('click', () => void openCanvasVaultFile(file.relPath));
     treeBox.appendChild(row);
@@ -1392,20 +1459,9 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
   }
   treeBox.appendChild(el('hr', 'tree-divider'));
 
-  const writableSet = new Set(
-    Array.isArray(snap.config.writableDirs) ? snap.config.writableDirs : [snap.config.defaultDir]
-  );
-  const isDirWritableUI = (relDir: string): boolean => {
-    for (const w of writableSet) {
-      if (relDir === w || relDir.startsWith(`${w}/`)) return true;
-    }
-    return false;
-  };
-
   const renderDirNode = (relDir: string, depth: number) => {
     const isDef = relDir === snap.config.defaultDir;
     const inScan = isDef || snap.config.scanDirs.includes(relDir);
-    const isWritable = isDirWritableUI(relDir);
     const isOpen = state.expandedDirs.has(relDir) || matchingDirsForSearch.has(relDir);
     const subDirs = sortDirs(childrenMap.get(relDir) || []);
     const arts = byDir.get(relDir) || [];
@@ -1424,13 +1480,6 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
     row.appendChild(caret);
     row.appendChild(el('span', '', isOpen ? '📂' : '📁'));
     row.appendChild(el('span', 'tree-label', name));
-    if (depth === 0) {
-      const permIcon = el('span', `tree-perm-icon${isWritable ? ' writable' : ''}`, isWritable ? '✎' : '🔒');
-      permIcon.title = isWritable
-        ? '操作权限：可写（仍需人工确认）'
-        : '操作权限：只读（可在下方「存储路径、目录权限与环境配置」调整）';
-      row.appendChild(permIcon);
-    }
     if (isDef) row.appendChild(el('span', 'badge default', '默认'));
     else if (inScan) row.appendChild(el('span', 'badge accent', '已纳管'));
     const fileCount = arts.length + nativeFiles.length;
@@ -1440,7 +1489,7 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
     if (!state.isMobile) {
       const obsIcon = el('button', 'tree-obs-btn', '↗');
       obsIcon.type = 'button';
-      obsIcon.title = `在 Obsidian 打开「${relDir}」`;
+      obsIcon.title = `在外部打开「${relDir}」`;
       obsIcon.addEventListener('click', async (ev) => {
         ev.stopPropagation();
         const res = await orca.plugin.request('article.openInObsidian', { relDir });
@@ -1462,96 +1511,215 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
       nativeFiles.forEach((f) => appendNativeFileRow(f, depth + 1));
     }
   };
-  sortDirs(topDirs).forEach((d) => renderDirNode(d, 0));
-
-  // Root-level Vault .md files (outside subfolders)
+  const wsRootName =
+    (snap.config.vaultRoot || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '工作目录';
   const rootFiles = nativeByDir.get('') || [];
-  if (rootFiles.length > 0) {
-    rootFiles.forEach((f) => appendNativeFileRow(f, 0));
+  const totalWsFiles =
+    filtered.filter((a) => !a.isDraft && a.ingested).length +
+    Array.from(nativeByDir.values()).reduce((sum, list) => sum + list.length, 0);
+  const wsRootOpen = state.expandedDirs.has('__ws_root__') || matchingDirsForSearch.size > 0;
+  const wsRootRow = el('div', 'tree-row');
+  wsRootRow.style.paddingLeft = '6px';
+  const wsCaret = el('span', 'tree-caret', topDirs.length + rootFiles.length > 0 ? (wsRootOpen ? '▾' : '▸') : ' ');
+  wsRootRow.appendChild(wsCaret);
+  wsRootRow.appendChild(el('span', '', wsRootOpen ? '📂' : '📁'));
+  wsRootRow.appendChild(el('span', 'tree-label', wsRootName));
+  wsRootRow.appendChild(el('span', 'badge accent', '工作目录'));
+  const quickSyncCfg = snap.config.syncConfig;
+  if (quickSyncCfg && quickSyncCfg.remoteHost && quickSyncCfg.remotePath) {
+    const qSyncBtn = el(
+      'button',
+      'tree-sync-btn',
+      state.syncRunning ? '同步中…' : '🔄 同步'
+    );
+    qSyncBtn.type = 'button';
+    qSyncBtn.disabled = state.syncRunning || state.syncTesting;
+    qSyncBtn.title = quickSyncCfg.lastSyncMessage
+      ? `一键同步至 ${quickSyncCfg.remoteHost}:${quickSyncCfg.remotePath}（${quickSyncCfg.lastSyncMessage}）`
+      : `一键同步至 ${quickSyncCfg.remoteHost}:${quickSyncCfg.remotePath}`;
+    qSyncBtn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      state.syncRunning = true;
+      render();
+      const res = await orca.plugin.request('sync.run', {});
+      state.syncRunning = false;
+      state.syncFeedback = { ok: res.ok, message: res.message };
+      if (res.ok) await loadSnapshot({ silent: true });
+      setBanner(res.ok ? 'ok' : 'err', res.message);
+      render();
+    });
+    wsRootRow.appendChild(qSyncBtn);
+  }
+  wsRootRow.appendChild(
+    el('span', `tree-meta ${totalWsFiles === 0 ? 'empty' : ''}`, `${totalWsFiles}篇`)
+  );
+  wsRootRow.title = snap.config.vaultRoot || wsRootName;
+  wsRootRow.addEventListener('click', () => {
+    if (state.expandedDirs.has('__ws_root__')) state.expandedDirs.delete('__ws_root__');
+    else state.expandedDirs.add('__ws_root__');
+    render();
+  });
+  treeBox.appendChild(wsRootRow);
+
+  if (wsRootOpen) {
+    sortDirs(topDirs).forEach((d) => renderDirNode(d, 1));
+    if (rootFiles.length > 0) {
+      rootFiles.forEach((f) => appendNativeFileRow(f, 1));
+    }
   }
   container.appendChild(treeBox);
 
-  // Editable Storage Path, Directory Permissions, Governance & Environment Configuration
+  // Workspace Directory & File Sync Configuration (decoupled from Obsidian)
+  const wsCfg = snap.config.workspaceHost || { mode: 'local', host: '127.0.0.1', port: 22, user: '', remotePath: '' };
+  const syncCfg = snap.config.syncConfig || {
+    enabled: false,
+    direction: 'push' as SyncDirection,
+    intervalMinutes: 0,
+    remoteHost: '',
+    remotePort: 22,
+    remoteUser: 'root',
+    remotePath: '',
+    authType: 'password' as const,
+    secretKey: 'SYNC_SSH_PASSWORD',
+    deleteExtra: false,
+    lastSyncAt: '',
+    lastSyncStatus: '',
+    lastSyncMessage: '',
+  };
+
   const safeFold = el('details', 'fold');
   safeFold.open = state.settingsOpen;
   safeFold.addEventListener('toggle', () => {
     state.settingsOpen = safeFold.open;
   });
+  const hostSummaryTag =
+    wsCfg.mode === 'remote'
+      ? `云端 ${wsCfg.host || '未填'}`
+      : `${wsCfg.host || '127.0.0.1'}`;
+  const syncSummaryTag = syncCfg.enabled && syncCfg.remoteHost ? ' · 同步已启用' : '';
   safeFold.appendChild(
-    el(
-      'summary',
-      '',
-      `存储路径、目录权限与环境配置（可写 ${writableSet.size} · 其余只读）`
-    )
+    el('summary', '', `工作目录与文件同步（${hostSummaryTag}${syncSummaryTag}）`)
   );
 
   const form = el('div', 'field-group');
-  form.style.gap = '8px';
+  form.style.gap = '10px';
 
-  // Discovered Obsidian Vaults picker
-  const discGroup = el('div', 'field-group');
-  const discLabel = el('div', 'field-label');
-  discLabel.appendChild(el('span', '', '自动探测本机 Obsidian Vault'));
-  const rescanBtn = el('button', 'ghost', '重新探测');
-  rescanBtn.style.padding = '1px 6px';
-  rescanBtn.style.fontSize = '11px';
-  rescanBtn.addEventListener('click', async () => {
-    const res = await orca.plugin.request('config.discoverVaults', {});
-    if (res.ok && state.snapshot) {
-      state.snapshot.discoveredVaults = res.vaults;
-      setBanner('accent', `已探测到 ${res.vaults.length} 个 Obsidian Vault`);
-      render();
-    }
-  });
-  discLabel.appendChild(rescanBtn);
-  discGroup.appendChild(discLabel);
-
-  const discSel = el('select');
-  const placeholderOpt = el('option', '', snap.discoveredVaults.length > 0 ? '选择已发现的 Vault 填入下方…' : '未探测到 Obsidian Vault（可手动填写路径）');
-  placeholderOpt.value = '';
-  discSel.appendChild(placeholderOpt);
-  for (const v of snap.discoveredVaults || []) {
-    const o = el('option', '', `${v.name}${v.open ? '（当前打开）' : ''} — ${v.path}`);
-    o.value = v.path;
-    if (v.path === state.storageVaultRoot) o.selected = true;
-    discSel.appendChild(o);
-  }
-  discSel.addEventListener('change', () => {
-    if (discSel.value) {
-      state.storageVaultRoot = discSel.value;
-      state.storageDirty = true;
-      render();
-    }
-  });
-  discGroup.appendChild(discSel);
-  form.appendChild(discGroup);
-
-  // Vault Root path input
-  const vrGroup = el('div', 'field-group');
-  const vrLabel = el('div', 'field-label');
-  vrLabel.appendChild(el('span', '', 'Vault / 知识库根目录'));
-  vrLabel.appendChild(
+  // === Card 1: Work Directory (Local 127.0.0.1 or Cloud Host) ===
+  const wsBox = el('div', 'perm-box');
+  const wsHead = el('div', 'perm-head');
+  wsHead.appendChild(el('span', 'perm-title', '🗂️ 工作目录'));
+  wsHead.appendChild(
     el(
       'span',
       `badge ${snap.vaultExists ? 'active' : ''}`,
-      snap.vaultExists ? '✓ 已找到' : '⚠ 保存时自动创建'
+      state.storageWsMode === 'remote'
+        ? '☁️ 云端权限由账号决定'
+        : snap.vaultExists
+          ? '✓ 本地已连接'
+          : '⚠ 保存时自动创建'
     )
   );
-  vrGroup.appendChild(vrLabel);
+  wsBox.appendChild(wsHead);
+
+  // Location Mode + Host Address
+  const hostPair = el('div', 'row nowrap');
+  const locModeGrp = el('div', 'field-group');
+  locModeGrp.style.flex = '0 0 118px';
+  locModeGrp.appendChild(el('div', 'field-label', '运行位置'));
+  const locModeSel = el('select');
+  for (const [val, lbl] of [
+    ['local', '本机电脑'],
+    ['remote', '云平台主机'],
+  ]) {
+    const o = el('option', '', lbl);
+    o.value = val;
+    if (state.storageWsMode === val) o.selected = true;
+    locModeSel.appendChild(o);
+  }
+  locModeSel.addEventListener('change', () => {
+    state.storageWsMode = locModeSel.value === 'remote' ? 'remote' : 'local';
+    if (state.storageWsMode === 'local' && !state.storageWsHost) {
+      state.storageWsHost = '127.0.0.1';
+    }
+    state.storageDirty = true;
+    render();
+  });
+  locModeGrp.appendChild(locModeSel);
+
+  const hostAddrGrp = el('div', 'field-group grow');
+  hostAddrGrp.appendChild(el('div', 'field-label', '主机地址'));
+  const hostAddrIn = el('input', 'code-mono');
+  hostAddrIn.value = state.storageWsHost;
+  hostAddrIn.placeholder = state.storageWsMode === 'remote' ? 'your-cloud-host.example.com' : '127.0.0.1';
+  hostAddrIn.addEventListener('input', () => {
+    state.storageWsHost = hostAddrIn.value;
+    state.storageDirty = true;
+  });
+  hostAddrGrp.appendChild(hostAddrIn);
+  hostPair.appendChild(locModeGrp);
+  hostPair.appendChild(hostAddrGrp);
+  wsBox.appendChild(hostPair);
+
+  if (state.storageWsMode === 'remote') {
+    const remMetaPair = el('div', 'row nowrap');
+    const remUserGrp = el('div', 'field-group grow');
+    remUserGrp.appendChild(el('div', 'field-label', '云端账号'));
+    const remUserIn = el('input', 'code-mono');
+    remUserIn.value = state.storageWsUser;
+    remUserIn.placeholder = 'root';
+    remUserIn.addEventListener('input', () => {
+      state.storageWsUser = remUserIn.value;
+      state.storageDirty = true;
+    });
+    remUserGrp.appendChild(remUserIn);
+
+    const remPortGrp = el('div', 'field-group');
+    remPortGrp.style.flex = '0 0 88px';
+    remPortGrp.appendChild(el('div', 'field-label', '端口'));
+    const remPortIn = el('input', 'code-mono');
+    remPortIn.value = state.storageWsPort;
+    remPortIn.placeholder = '22';
+    remPortIn.addEventListener('input', () => {
+      state.storageWsPort = remPortIn.value;
+      state.storageDirty = true;
+    });
+    remPortGrp.appendChild(remPortIn);
+    remMetaPair.appendChild(remUserGrp);
+    remMetaPair.appendChild(remPortGrp);
+    wsBox.appendChild(remMetaPair);
+
+    const remPathGrp = el('div', 'field-group');
+    remPathGrp.appendChild(el('div', 'field-label', '云端工作路径'));
+    const remPathIn = el('input', 'code-mono');
+    remPathIn.value = state.storageWsRemotePath;
+    remPathIn.placeholder = '/root/autodl-tmp/orca';
+    remPathIn.addEventListener('input', () => {
+      state.storageWsRemotePath = remPathIn.value;
+      state.storageDirty = true;
+    });
+    remPathGrp.appendChild(remPathIn);
+    wsBox.appendChild(remPathGrp);
+  }
+
+  // Local mounted / working path
+  const vrGroup = el('div', 'field-group');
+  vrGroup.appendChild(
+    el('div', 'field-label', state.storageWsMode === 'remote' ? '本地挂载 / 缓存目录路径' : '工作目录路径')
+  );
   const vrIn = el('input', 'code-mono');
   vrIn.value = state.storageVaultRoot;
-  vrIn.placeholder = '~/Documents/obsidian';
+  vrIn.placeholder = '~/Documents/workspace';
   vrIn.addEventListener('input', () => {
     state.storageVaultRoot = vrIn.value;
     state.storageDirty = true;
   });
   vrGroup.appendChild(vrIn);
-  form.appendChild(vrGroup);
+  wsBox.appendChild(vrGroup);
 
-  // Default Dir input (with Vault directory suggestions)
+  // Default subdirectory inside workdir
   const ddGroup = el('div', 'field-group');
-  ddGroup.appendChild(el('div', 'field-label', '默认入库子目录'));
-  const ddListId = 'rr-vault-dir-options';
+  ddGroup.appendChild(el('div', 'field-label', '默认写入子目录（工作目录内的子文件夹）'));
+  const ddListId = 'rr-workdir-sub-options';
   const ddList = document.createElement('datalist');
   ddList.id = ddListId;
   for (const d of Array.from(allDirs).sort((a, b) => a.localeCompare(b, 'zh-CN'))) {
@@ -1562,143 +1730,395 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
   const ddIn = el('input', 'code-mono');
   ddIn.setAttribute('list', ddListId);
   ddIn.value = state.storageDefaultDir;
-  ddIn.placeholder = 'orca_文章解读';
+  ddIn.placeholder = '文章研读';
   ddIn.addEventListener('input', () => {
     state.storageDefaultDir = ddIn.value;
     state.storageDirty = true;
   });
   ddGroup.appendChild(ddIn);
   ddGroup.appendChild(ddList);
-  form.appendChild(ddGroup);
+  wsBox.appendChild(ddGroup);
 
-  // Obsidian Directory Access Permissions (Writable allowlist vs Read-Only)
-  const permBox = el('div', 'perm-box');
-  const permHead = el('div', 'perm-head');
-  permHead.appendChild(el('span', 'perm-title', '🛡️ Obsidian 目录操作权限'));
-  permHead.appendChild(
+  // Unified permission summary (no per-folder toggles!)
+  if (state.storageWsMode === 'remote') {
+    wsBox.appendChild(
+      el(
+        'div',
+        'perm-sub',
+        `☁️ 云端权限策略：智能体对云平台的操作权限由云平台账号（${state.storageWsUser || '当前账号'}）自行决定，工作台不重复叠加本地目录权限。`
+      )
+    );
+  } else {
+    wsBox.appendChild(
+      el(
+        'div',
+        'perm-sub',
+        '🛡️ 统一权限策略：当前工作目录下的全部文件夹与文件共享同一操作权限；对话中若涉及工作目录外的文件操作，将自动触发「人工确认 + 风险提示」双重确认。'
+      )
+    );
+    const permConfirmRow = el('div', 'confirm-toggle-row');
+    const permConfirmLbl = el('label');
+    const permConfirmChk = document.createElement('input');
+    permConfirmChk.type = 'checkbox';
+    permConfirmChk.checked = snap.config.requireConfirmOnWrite !== false;
+    permConfirmChk.addEventListener('change', async () => {
+      const res = await orca.plugin.request('config.setRequireConfirm', {
+        enabled: permConfirmChk.checked,
+      });
+      if (res.ok) await loadSnapshot({ silent: true });
+      setBanner(res.ok ? 'ok' : 'err', res.message);
+    });
+    permConfirmLbl.appendChild(permConfirmChk);
+    permConfirmLbl.appendChild(el('span', '', '智能体操作工作目录前弹出人工确认'));
+    permConfirmRow.appendChild(permConfirmLbl);
+    wsBox.appendChild(permConfirmRow);
+  }
+
+  const saveRow = el('div', 'row between');
+  const saveCfgBtn = el('button', 'primary', '保存工作目录');
+  saveCfgBtn.addEventListener('click', async () => {
+    const parsedPort = Number(state.storageWsPort);
+    const payload = {
+      vaultRoot: state.storageVaultRoot.trim() || undefined,
+      defaultDir: state.storageDefaultDir.trim() || undefined,
+      draftsDir: state.storageDraftsDir.trim() || undefined,
+      attachmentMode: state.storageAttachmentMode,
+      defaultAgent: state.storageDefaultAgent,
+      createVaultIfMissing: true,
+      workspaceHost: {
+        mode: state.storageWsMode,
+        host: state.storageWsHost.trim() || '127.0.0.1',
+        port: Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 22,
+        user: state.storageWsUser.trim(),
+        remotePath: state.storageWsRemotePath.trim(),
+      },
+    };
+    const res = await orca.plugin.request('config.updateStorage', payload);
+    if (!res.ok) {
+      setBanner('err', res.message || '保存配置失败');
+      return;
+    }
+    state.storageDirty = false;
+    state.expandedInit = false;
+    setBanner('ok', res.message || '工作目录配置已保存');
+    await loadSnapshot();
+  });
+  const resetCfgBtn = el('button', 'ghost', '重置');
+  resetCfgBtn.addEventListener('click', () => {
+    state.storageDirty = false;
+    state.storageVaultRoot = snap.config.vaultRoot;
+    state.storageDefaultDir = snap.config.defaultDir;
+    state.storageDraftsDir = snap.config.draftsDir;
+    state.storageAttachmentMode = snap.config.attachmentMode;
+    state.storageDefaultAgent = snap.config.defaultAgent || 'auto';
+    state.storageWsMode = wsCfg.mode === 'remote' ? 'remote' : 'local';
+    state.storageWsHost = wsCfg.host || '127.0.0.1';
+    state.storageWsPort = String(wsCfg.port || 22);
+    state.storageWsUser = wsCfg.user || '';
+    state.storageWsRemotePath = wsCfg.remotePath || '';
+    render();
+  });
+  saveRow.appendChild(saveCfgBtn);
+  saveRow.appendChild(resetCfgBtn);
+  wsBox.appendChild(saveRow);
+  form.appendChild(wsBox);
+
+  // === Card 2: File Sync (Incremental Sync, NOT Backup) ===
+  const syncBox = el('div', 'perm-box');
+  const syncHead = el('div', 'perm-head');
+  syncHead.appendChild(
     el(
       'span',
-      'badge active',
-      `可写 ${writableSet.size} · 其余只读`
+      'perm-title',
+      state.syncDirty ? '🔄 文件同步（增量同步 · 未保存）' : '🔄 文件同步（增量同步 · 非历史备份）'
     )
   );
-  permBox.appendChild(permHead);
-  permBox.appendChild(
+  syncHead.appendChild(
+    el(
+      'span',
+      `badge ${syncCfg.lastSyncStatus === 'ok' ? 'active' : ''}`,
+      syncCfg.enabled
+        ? syncCfg.intervalMinutes > 0
+          ? `每 ${syncCfg.intervalMinutes} 分钟`
+          : '手动触发'
+        : '未启用'
+    )
+  );
+  syncBox.appendChild(syncHead);
+  syncBox.appendChild(
     el(
       'div',
       'perm-sub',
-      '仅勾选目录开放写入操作，其余目录对智能体严格只读；变更即时落盘并同步至底层安全 Hook。'
+      '同步当前工作目录下的文件夹与文件到云平台指定子目录（只保留一份最新镜像，不堆积历史副本）；云端操作权限由所填账号自身决定。'
     )
   );
 
-  const permConfirmRow = el('div', 'confirm-toggle-row');
-  const permConfirmLbl = el('label');
-  const permConfirmChk = document.createElement('input');
-  permConfirmChk.type = 'checkbox';
-  permConfirmChk.checked = snap.config.requireConfirmOnWrite !== false;
-  permConfirmChk.addEventListener('change', async () => {
-    const res = await orca.plugin.request('config.setRequireConfirm', {
-      enabled: permConfirmChk.checked,
+  const syncEnableRow = el('div', 'confirm-toggle-row');
+  const syncEnableLbl = el('label');
+  const syncEnableChk = document.createElement('input');
+  syncEnableChk.type = 'checkbox';
+  syncEnableChk.checked = state.syncEnabled;
+  syncEnableChk.addEventListener('change', () => {
+    state.syncEnabled = syncEnableChk.checked;
+    state.syncDirty = true;
+  });
+  syncEnableLbl.appendChild(syncEnableChk);
+  syncEnableLbl.appendChild(el('span', '', '启用定时文件同步'));
+  syncEnableRow.appendChild(syncEnableLbl);
+  syncBox.appendChild(syncEnableRow);
+
+  const syncHostRow = el('div', 'row nowrap');
+  const shGrp = el('div', 'field-group grow');
+  shGrp.appendChild(el('div', 'field-label', '云端主机地址'));
+  const shIn = el('input', 'code-mono');
+  shIn.value = state.syncRemoteHost;
+  shIn.placeholder = 'your-cloud-host.example.com';
+  shIn.addEventListener('input', () => {
+    state.syncRemoteHost = shIn.value;
+    state.syncDirty = true;
+  });
+  shGrp.appendChild(shIn);
+
+  const spGrp = el('div', 'field-group');
+  spGrp.style.flex = '0 0 82px';
+  spGrp.appendChild(el('div', 'field-label', '端口'));
+  const spIn = el('input', 'code-mono');
+  spIn.value = state.syncRemotePort;
+  spIn.placeholder = '22';
+  spIn.addEventListener('input', () => {
+    state.syncRemotePort = spIn.value;
+    state.syncDirty = true;
+  });
+  spGrp.appendChild(spIn);
+  syncHostRow.appendChild(shGrp);
+  syncHostRow.appendChild(spGrp);
+  syncBox.appendChild(syncHostRow);
+
+  const syncUserPathRow = el('div', 'row nowrap');
+  const suGrp = el('div', 'field-group');
+  suGrp.style.flex = '0 0 92px';
+  suGrp.appendChild(el('div', 'field-label', '账号'));
+  const suIn = el('input', 'code-mono');
+  suIn.value = state.syncRemoteUser;
+  suIn.placeholder = 'root';
+  suIn.addEventListener('input', () => {
+    state.syncRemoteUser = suIn.value;
+    state.syncDirty = true;
+  });
+  suGrp.appendChild(suIn);
+
+  const srpGrp = el('div', 'field-group grow');
+  srpGrp.appendChild(el('div', 'field-label', '远端专属同步目录'));
+  const srpIn = el('input', 'code-mono');
+  srpIn.value = state.syncRemotePath;
+  srpIn.placeholder = '/root/autodl-tmp/orca';
+  srpIn.addEventListener('input', () => {
+    state.syncRemotePath = srpIn.value;
+    state.syncDirty = true;
+  });
+  srpGrp.appendChild(srpIn);
+  syncUserPathRow.appendChild(suGrp);
+  syncUserPathRow.appendChild(srpGrp);
+  syncBox.appendChild(syncUserPathRow);
+
+  // Direction & Interval
+  const syncModeRow = el('div', 'row nowrap');
+  const sdGrp = el('div', 'field-group grow');
+  sdGrp.appendChild(el('div', 'field-label', '同步方向'));
+  const sdSel = el('select');
+  for (const [val, lbl] of [
+    ['push', '单向推送（本机 → 云端）'],
+    ['pull', '单向拉取（云端 → 本机）'],
+    ['bidirectional', '双向增量同步（取新不删）'],
+  ]) {
+    const o = el('option', '', lbl);
+    o.value = val;
+    if (state.syncDirection === val) o.selected = true;
+    sdSel.appendChild(o);
+  }
+  sdSel.addEventListener('change', () => {
+    state.syncDirection =
+      sdSel.value === 'pull' || sdSel.value === 'bidirectional' ? sdSel.value : 'push';
+    state.syncDirty = true;
+  });
+  sdGrp.appendChild(sdSel);
+
+  const siGrp = el('div', 'field-group');
+  siGrp.style.flex = '0 0 116px';
+  siGrp.appendChild(el('div', 'field-label', '同步周期'));
+  const siSel = el('select');
+  for (const [val, lbl] of [
+    ['0', '仅手动'],
+    ['15', '每 15 分钟'],
+    ['60', '每 1 小时'],
+    ['1440', '每天 1 次'],
+  ]) {
+    const o = el('option', '', lbl);
+    o.value = val;
+    if (String(state.syncIntervalMinutes) === val) o.selected = true;
+    siSel.appendChild(o);
+  }
+  siSel.addEventListener('change', () => {
+    state.syncIntervalMinutes = Number(siSel.value) || 0;
+    state.syncDirty = true;
+  });
+  siGrp.appendChild(siSel);
+  syncModeRow.appendChild(sdGrp);
+  syncModeRow.appendChild(siGrp);
+  syncBox.appendChild(syncModeRow);
+
+  // Auth type & isolated password
+  const syncAuthRow = el('div', 'row nowrap');
+  const saGrp = el('div', 'field-group');
+  saGrp.style.flex = '0 0 108px';
+  saGrp.appendChild(el('div', 'field-label', '认证方式'));
+  const saSel = el('select');
+  for (const [val, lbl] of [
+    ['password', 'SSH 密码'],
+    ['key', 'SSH 密钥'],
+  ]) {
+    const o = el('option', '', lbl);
+    o.value = val;
+    if (state.syncAuthType === val) o.selected = true;
+    saSel.appendChild(o);
+  }
+  saSel.addEventListener('change', () => {
+    state.syncAuthType = saSel.value === 'key' ? 'key' : 'password';
+    state.syncDirty = true;
+    render();
+  });
+  saGrp.appendChild(saSel);
+  syncAuthRow.appendChild(saGrp);
+
+  if (state.syncAuthType === 'password') {
+    const pwGrp = el('div', 'field-group grow');
+    const pwLbl = el('div', 'field-label');
+    pwLbl.appendChild(el('span', '', 'SSH 密码（仅存 0600 密钥库）'));
+    if (snap.config.syncPasswordConfigured) {
+      pwLbl.appendChild(el('span', 'badge active', snap.config.syncPasswordMasked || '已配置'));
+    }
+    pwGrp.appendChild(pwLbl);
+    const pwIn = document.createElement('input');
+    pwIn.type = 'password';
+    pwIn.autocomplete = 'off';
+    pwIn.value = state.syncPasswordInput;
+    pwIn.placeholder = snap.config.syncPasswordConfigured ? '留空保持已有密码，或输入新密码…' : '输入 SSH 密码…';
+    pwIn.addEventListener('input', () => {
+      state.syncPasswordInput = pwIn.value;
+      state.syncDirty = true;
     });
+    pwGrp.appendChild(pwIn);
+    syncAuthRow.appendChild(pwGrp);
+  }
+  syncBox.appendChild(syncAuthRow);
+
+  const buildSyncPayload = (): Partial<FileSyncConfig> => {
+    const p = Number(state.syncRemotePort);
+    return {
+      enabled: state.syncEnabled,
+      direction: state.syncDirection,
+      intervalMinutes: state.syncIntervalMinutes,
+      remoteHost: state.syncRemoteHost.trim(),
+      remotePort: Number.isInteger(p) && p >= 1 && p <= 65535 ? p : 22,
+      remoteUser: state.syncRemoteUser.trim() || 'root',
+      remotePath: state.syncRemotePath.trim(),
+      authType: state.syncAuthType,
+      deleteExtra: state.syncDeleteExtra,
+    };
+  };
+
+  const syncActRow = el('div', 'sync-act-row');
+  const saveSyncBtn = el('button', 'primary', '保存同步');
+  saveSyncBtn.addEventListener('click', async () => {
+    const res = await orca.plugin.request('sync.save', {
+      syncConfig: buildSyncPayload(),
+      syncPassword: state.syncPasswordInput.trim() || undefined,
+    });
+    state.syncPasswordInput = '';
+    if (res.ok) {
+      state.syncDirty = false;
+      state.syncFeedback = { ok: true, message: res.message };
+      await loadSnapshot({ silent: true });
+    } else {
+      state.syncFeedback = { ok: false, message: res.message };
+    }
+    setBanner(res.ok ? 'ok' : 'err', res.message);
+    render();
+  });
+
+  const testSyncBtn = el('button', '', state.syncTesting ? '测通中…' : '测试连接');
+  testSyncBtn.disabled = state.syncTesting || state.syncRunning;
+  testSyncBtn.addEventListener('click', async () => {
+    state.syncTesting = true;
+    render();
+    const res = await orca.plugin.request('sync.test', {
+      syncConfig: buildSyncPayload(),
+      syncPassword: state.syncPasswordInput.trim() || undefined,
+    });
+    state.syncTesting = false;
+    state.syncFeedback = { ok: res.ok, message: res.message };
+    setBanner(res.ok ? 'ok' : 'err', res.message);
+    render();
+  });
+
+  const runSyncBtn = el('button', '', state.syncRunning ? '同步中…' : '立即同步');
+  runSyncBtn.disabled = state.syncRunning || state.syncTesting;
+  runSyncBtn.addEventListener('click', async () => {
+    state.syncRunning = true;
+    render();
+    const res = await orca.plugin.request('sync.run', {
+      syncConfig: buildSyncPayload(),
+      syncPassword: state.syncPasswordInput.trim() || undefined,
+    });
+    state.syncRunning = false;
+    state.syncFeedback = { ok: res.ok, message: res.message };
     if (res.ok) await loadSnapshot({ silent: true });
     setBanner(res.ok ? 'ok' : 'err', res.message);
-  });
-  permConfirmLbl.appendChild(permConfirmChk);
-  permConfirmLbl.appendChild(el('span', '', '智能体写入 Obsidian 前强制人工确认'));
-  permConfirmRow.appendChild(permConfirmLbl);
-  permBox.appendChild(permConfirmRow);
-
-  const permCandidates = Array.from(
-    new Set([
-      snap.config.defaultDir,
-      ...Array.from(writableSet),
-      ...topDirs,
-    ])
-  ).sort((a, b) => {
-    const aw = writableSet.has(a);
-    const bw = writableSet.has(b);
-    if (aw !== bw) return aw ? -1 : 1;
-    const ad = a === snap.config.defaultDir;
-    const bd = b === snap.config.defaultDir;
-    if (ad !== bd) return ad ? -1 : 1;
-    return a.localeCompare(b, 'zh-CN');
+    render();
   });
 
-  const permList = el('div', 'perm-list');
-  for (const d of permCandidates) {
-    const isDef = d === snap.config.defaultDir;
-    const isW = writableSet.has(d);
-    const row = el('div', `perm-row${isW ? ' writable' : ''}`);
-    const info = el('div', 'perm-dir-info');
-    info.appendChild(el('span', '', isW ? '📂' : '📁'));
-    const nameEl = el('span', 'perm-dir-name', d);
-    nameEl.title = d;
-    info.appendChild(nameEl);
-    if (isDef) info.appendChild(el('span', 'badge default', '默认'));
-    row.appendChild(info);
-
-    const toggleBtn = el(
-      'button',
-      `perm-toggle-btn${isW ? ' writable' : ''}`,
-      isW ? '✎ 可写' : '🔒 只读'
-    );
-    toggleBtn.type = 'button';
-    toggleBtn.title = isW
-      ? `点击将「${d}」切换为只读`
-      : `点击为「${d}」开放可写权限（仍需人工确认）`;
-    toggleBtn.addEventListener('click', async () => {
-      const res = await orca.plugin.request('dirs.toggleWritable', {
-        relDir: d,
-        writable: !isW,
+  syncActRow.appendChild(saveSyncBtn);
+  syncActRow.appendChild(testSyncBtn);
+  syncActRow.appendChild(runSyncBtn);
+  if (state.syncAuthType === 'password' && snap.config.syncPasswordConfigured) {
+    const clearPwBtn = el('button', 'danger', '清除密码');
+    clearPwBtn.type = 'button';
+    clearPwBtn.disabled = state.syncRunning || state.syncTesting;
+    clearPwBtn.addEventListener('click', async () => {
+      const res = await orca.plugin.request('sync.save', {
+        syncConfig: buildSyncPayload(),
+        clearSyncPassword: true,
       });
-      setBanner(res.ok ? 'ok' : 'err', res.message);
-      await loadSnapshot({ silent: true });
+      state.syncPasswordInput = '';
+      if (res.ok) await loadSnapshot({ silent: true });
+      setBanner(res.ok ? 'warn' : 'err', res.ok ? '已从本机 0600 密钥库清除同步密码' : res.message);
+      render();
     });
-    row.appendChild(toggleBtn);
-    permList.appendChild(row);
+    syncActRow.appendChild(clearPwBtn);
   }
-  permBox.appendChild(permList);
-  form.appendChild(permBox);
+  syncBox.appendChild(syncActRow);
 
-  // Managed scanDirs governance (consolidated here from library tree)
-  const scGroup = el('div', 'field-group');
-  scGroup.appendChild(el('div', 'field-label', '托管扫描目录（计入草稿/未读/待审统计）'));
-  const scChips = el('div', 'scan-chips');
-  const topCandidates = sortDirs(Array.from(new Set([snap.config.defaultDir, ...snap.config.scanDirs, ...topDirs])));
-  for (const d of topCandidates) {
-    const isDef = d === snap.config.defaultDir;
-    const active = isDef || snap.config.scanDirs.includes(d);
-    const chip = el('button', `scan-chip${active ? ' active' : ''}`, isDef ? `${d} (默认)` : d);
-    chip.type = 'button';
-    chip.disabled = isDef;
-    chip.title = isDef ? '默认入库目录始终纳入扫描' : active ? '点击移出扫描统计' : '点击纳入扫描统计';
-    chip.addEventListener('click', async () => {
-      const res = await orca.plugin.request('dirs.toggleScan', { relDir: d, enabled: !active });
-      setBanner(res.ok ? 'ok' : 'warn', res.message);
-      await loadSnapshot();
-    });
-    scChips.appendChild(chip);
+  const feedbackText =
+    state.syncFeedback?.message ||
+    (syncCfg.lastSyncMessage
+      ? `上次同步（${syncCfg.lastSyncAt ? syncCfg.lastSyncAt.slice(0, 16).replace('T', ' ') : ''}）：${syncCfg.lastSyncMessage}`
+      : '');
+  if (feedbackText) {
+    const fbOk = state.syncFeedback ? state.syncFeedback.ok : syncCfg.lastSyncStatus === 'ok';
+    syncBox.appendChild(el('div', `test-result ${fbOk ? 'ok' : 'err'}`, feedbackText));
   }
-  scGroup.appendChild(scChips);
-  const ndRow = el('div', 'row nowrap');
-  const ndIn = el('input', 'grow');
-  ndIn.placeholder = '新建分类目录（如 论文/Agent）';
-  const ndBtn = el('button', '', '+ 创建');
-  ndBtn.addEventListener('click', async () => {
-    const val = ndIn.value.trim();
-    if (!val) return;
-    const res = await orca.plugin.request('dirs.create', { relDir: val, addToScanDirs: true });
-    if (res.ok && res.relDir) {
-      setBanner('ok', res.message || `已创建目录：${res.relDir}`);
-      await loadSnapshot();
-    } else setBanner('err', res.message || '创建失败');
+  form.appendChild(syncBox);
+
+  // === Card 3: Advanced Environment Settings (secondary fold, collapsed by default) ===
+  const advFold = el('details', 'fold');
+  advFold.open = state.advEnvOpen;
+  advFold.addEventListener('toggle', () => {
+    state.advEnvOpen = advFold.open;
   });
-  ndRow.appendChild(ndIn);
-  ndRow.appendChild(ndBtn);
-  scGroup.appendChild(ndRow);
-  form.appendChild(scGroup);
+  advFold.appendChild(el('summary', '', '高级环境配置（草稿箱 · Agent · 界面模式）'));
+  const advBody = el('div', 'field-group');
+  advBody.style.gap = '8px';
 
-  // Drafts Dir input
   const drGroup = el('div', 'field-group');
   drGroup.appendChild(el('div', 'field-label', '草稿箱目录'));
   const drIn = el('input', 'code-mono');
@@ -1709,9 +2129,8 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
     state.storageDirty = true;
   });
   drGroup.appendChild(drIn);
-  form.appendChild(drGroup);
+  advBody.appendChild(drGroup);
 
-  // Attachment mode & Default Agent
   const pairRow = el('div', 'row nowrap');
   const amGroup = el('div', 'field-group grow');
   amGroup.appendChild(el('div', 'field-label', '附件模式'));
@@ -1750,62 +2169,15 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
   agGroup.appendChild(agSel);
   pairRow.appendChild(amGroup);
   pairRow.appendChild(agGroup);
-  form.appendChild(pairRow);
+  advBody.appendChild(pairRow);
 
-  const saveRow = el('div', 'row between');
-  const saveCfgBtn = el('button', 'primary', '保存并生效');
-  saveCfgBtn.addEventListener('click', async () => {
-    const payload: {
-      vaultRoot?: string;
-      defaultDir?: string;
-      draftsDir?: string;
-      attachmentMode?: AttachmentMode;
-      defaultAgent?: string;
-      createVaultIfMissing?: boolean;
-    } = {
-      attachmentMode: state.storageAttachmentMode,
-      defaultAgent: state.storageDefaultAgent,
-      createVaultIfMissing: true,
-    };
-    if (state.storageVaultRoot.trim()) payload.vaultRoot = state.storageVaultRoot.trim();
-    if (state.storageDefaultDir.trim()) payload.defaultDir = state.storageDefaultDir.trim();
-    if (state.storageDraftsDir.trim()) payload.draftsDir = state.storageDraftsDir.trim();
-    const res = await orca.plugin.request('config.updateStorage', payload);
-    if (!res.ok) {
-      setBanner('err', res.message || '保存配置失败');
-      return;
-    }
-    state.storageDirty = false;
-    state.expandedInit = false;
-    setBanner('ok', res.message || '存储路径配置已保存');
-    await loadSnapshot();
-  });
-  const resetCfgBtn = el('button', 'ghost', '重置未保存');
-  resetCfgBtn.addEventListener('click', () => {
-    state.storageDirty = false;
-    state.storageVaultRoot = snap.config.vaultRoot;
-    state.storageDefaultDir = snap.config.defaultDir;
-    state.storageDraftsDir = snap.config.draftsDir;
-    state.storageAttachmentMode = snap.config.attachmentMode;
-    state.storageDefaultAgent = snap.config.defaultAgent || 'auto';
-    render();
-  });
-  saveRow.appendChild(saveCfgBtn);
-  saveRow.appendChild(resetCfgBtn);
-  form.appendChild(saveRow);
-
-  const note = el('div', 'muted');
-  note.textContent = `配置文件：${snap.configPath} · 本地私有运行，严禁公开发布与硬删除（仅软归档至 _archive）。`;
-  form.appendChild(note);
-
-  // Adaptive Layout Mode selector (Desktop vs Mobile Codex Side-Drawer)
   const modeGroup = el('div', 'field-group');
   modeGroup.appendChild(el('label', 'field-label', '界面模式（切换即刻生效 · 默认自动探测）'));
   const modeSel = el('select');
   const modeOpts: Array<{ v: LayoutPreference; l: string }> = [
     { v: 'auto', l: '自动探测（推荐）' },
     { v: 'desktop', l: '桌面紧凑（顶部 3-Tab）' },
-    { v: 'mobile', l: '手机触控（Codex 侧边抽屉）' },
+    { v: 'mobile', l: '手机触控（侧边抽屉）' },
   ];
   for (const mo of modeOpts) {
     const o = el('option', '', mo.l);
@@ -1820,7 +2192,7 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
     render();
   });
   modeGroup.appendChild(modeSel);
-  form.appendChild(modeGroup);
+  advBody.appendChild(modeGroup);
 
   const confirmRow = el('div', 'confirm-toggle-row');
   const confirmLbl = el('label');
@@ -1835,7 +2207,14 @@ function renderLibraryTab(container: HTMLElement, snap: LibrarySnapshot): void {
   confirmLbl.appendChild(confirmChk);
   confirmLbl.appendChild(el('span', '', '解读前交互确认提示词（默认预选工作台当前项）'));
   confirmRow.appendChild(confirmLbl);
-  form.appendChild(confirmRow);
+  advBody.appendChild(confirmRow);
+
+  const note = el('div', 'muted');
+  note.textContent = `配置文件：${snap.configPath}`;
+  advBody.appendChild(note);
+
+  advFold.appendChild(advBody);
+  form.appendChild(advFold);
 
   safeFold.appendChild(form);
   container.appendChild(safeFold);
@@ -3218,7 +3597,9 @@ function renderSourcesTab(container: HTMLElement, snap: LibrarySnapshot): void {
         acts.appendChild(el('span', 'muted', '跟随宿主智能体'));
       }
 
+      const isLocalVault = s.id === 'local_vault';
       const canConfigure =
+        isLocalVault ||
         Boolean(s.envVar) ||
         s.kind === 'mcp' ||
         s.kind === 'http' ||
@@ -3230,7 +3611,7 @@ function renderSourcesTab(container: HTMLElement, snap: LibrarySnapshot): void {
         const cfgBtn = el(
           'button',
           needsSetup && !isOpen ? 'cfg-highlight' : isOpen ? 'active' : '',
-          isOpen ? '收起' : '配置'
+          isOpen ? '收起' : isLocalVault ? '读取路径' : '配置'
         );
         cfgBtn.type = 'button';
         cfgBtn.addEventListener('click', () => {
@@ -3241,6 +3622,8 @@ function renderSourcesTab(container: HTMLElement, snap: LibrarySnapshot): void {
             state.configuringSourceId = s.id;
             state.cfgApiKey = '';
             state.cfgEndpoint = s.endpoint || '';
+            state.cfgLocalPath = s.localPath || s.resolvedLocalPath || '';
+            state.cfgReadOnlyDirs = Array.isArray(s.readOnlyDirs) ? [...s.readOnlyDirs] : [];
             state.cfgTriggerMode = s.triggerMode;
             state.cfgNotes = s.notes || '';
           }
@@ -3292,48 +3675,111 @@ function renderSourcesTab(container: HTMLElement, snap: LibrarySnapshot): void {
 
       if (state.configuringSourceId === s.id) {
         const drawer = el('div', 'source-cfg-drawer');
-        const metaRow = el('div', 'source-cfg-meta');
-        metaRow.appendChild(el('span', '', s.envVar ? `密钥变量：${s.envVar}` : '无须 API Key'));
-        if (s.envVar) {
-          const statusTxt =
-            s.keySource === 'secrets_file'
-              ? `本地密钥库 ${s.keyMasked || '已配置'}`
-              : s.keySource === 'env'
-                ? `环境变量 ${s.keyMasked || '已配置'}`
-                : '未配置';
+        if (s.id === 'local_vault') {
+          const metaRow = el('div', 'source-cfg-meta');
+          metaRow.appendChild(el('span', '', '🔒 严格只读检索权限'));
           metaRow.appendChild(
-            el('span', `badge ${s.keyConfigured ? 'active' : ''}`, statusTxt)
+            el(
+              'span',
+              'badge active',
+              state.cfgReadOnlyDirs.length > 0
+                ? `已细化 ${state.cfgReadOnlyDirs.length} 个子目录`
+                : '默认读取整个根目录'
+            )
           );
-        }
-        drawer.appendChild(metaRow);
+          drawer.appendChild(metaRow);
 
-        if (s.setupHint) {
-          drawer.appendChild(el('div', 'source-hint', `指引：${s.setupHint}`));
-        }
-
-        if (s.envVar) {
-          const keyLabel = el('label', 'field-label', 'API Key（仅存 ~/.config/research-reader/secrets.json · 0600）');
-          const keyIn = document.createElement('input');
-          keyIn.type = 'password';
-          keyIn.autocomplete = 'off';
-          keyIn.value = state.cfgApiKey;
-          keyIn.placeholder = s.keyConfigured ? '留空保持现有密钥，或输入新密钥覆盖…' : `粘贴 ${s.envVar}…`;
-          keyIn.addEventListener('input', () => {
-            state.cfgApiKey = keyIn.value;
+          drawer.appendChild(el('label', 'field-label', '本地 Obsidian 根目录（只读，留空自动探测）'));
+          const lpIn = el('input', 'code-mono');
+          lpIn.value = state.cfgLocalPath;
+          lpIn.placeholder = '~/Documents/obsidian';
+          lpIn.addEventListener('input', () => {
+            state.cfgLocalPath = lpIn.value;
           });
-          drawer.appendChild(keyLabel);
-          drawer.appendChild(keyIn);
-        }
+          drawer.appendChild(lpIn);
 
-        const epLabel = el('label', 'field-label', '自定义 Endpoint / Base URL（可选）');
-        const epIn = el('input', 'code-mono');
-        epIn.value = state.cfgEndpoint;
-        epIn.placeholder = s.endpoint || 'https://...';
-        epIn.addEventListener('input', () => {
-          state.cfgEndpoint = epIn.value;
-        });
-        drawer.appendChild(epLabel);
-        drawer.appendChild(epIn);
+          const availDirs = Array.isArray(s.availableSubdirs) ? s.availableSubdirs : [];
+          if (availDirs.length > 0) {
+            const subLabelRow = el('div', 'field-label');
+            subLabelRow.appendChild(el('span', '', '细化只读子目录（不选则默认读取整个根目录）'));
+            if (state.cfgReadOnlyDirs.length > 0) {
+              const allBtn = el('button', 'ghost', '重置为全库');
+              allBtn.type = 'button';
+              allBtn.style.padding = '1px 6px';
+              allBtn.style.fontSize = '11px';
+              allBtn.addEventListener('click', () => {
+                state.cfgReadOnlyDirs = [];
+                render();
+              });
+              subLabelRow.appendChild(allBtn);
+            }
+            drawer.appendChild(subLabelRow);
+
+            const chips = el('div', 'scan-chips');
+            for (const dirName of availDirs) {
+              const selected = state.cfgReadOnlyDirs.includes(dirName);
+              const chip = el(
+                'button',
+                `scan-chip${selected ? ' active' : ''}`,
+                selected ? `✓ ${dirName}` : dirName
+              );
+              chip.type = 'button';
+              chip.addEventListener('click', () => {
+                if (selected) {
+                  state.cfgReadOnlyDirs = state.cfgReadOnlyDirs.filter((d) => d !== dirName);
+                } else {
+                  state.cfgReadOnlyDirs = [...state.cfgReadOnlyDirs, dirName];
+                }
+                render();
+              });
+              chips.appendChild(chip);
+            }
+            drawer.appendChild(chips);
+          }
+        } else {
+          const metaRow = el('div', 'source-cfg-meta');
+          metaRow.appendChild(el('span', '', s.envVar ? `密钥变量：${s.envVar}` : '无须 API Key'));
+          if (s.envVar) {
+            const statusTxt =
+              s.keySource === 'secrets_file'
+                ? `本地密钥库 ${s.keyMasked || '已配置'}`
+                : s.keySource === 'env'
+                  ? `环境变量 ${s.keyMasked || '已配置'}`
+                  : '未配置';
+            metaRow.appendChild(
+              el('span', `badge ${s.keyConfigured ? 'active' : ''}`, statusTxt)
+            );
+          }
+          drawer.appendChild(metaRow);
+
+          if (s.setupHint) {
+            drawer.appendChild(el('div', 'source-hint', `指引：${s.setupHint}`));
+          }
+
+          if (s.envVar) {
+            const keyLabel = el('label', 'field-label', 'API Key（仅存 ~/.config/research-reader/secrets.json · 0600）');
+            const keyIn = document.createElement('input');
+            keyIn.type = 'password';
+            keyIn.autocomplete = 'off';
+            keyIn.value = state.cfgApiKey;
+            keyIn.placeholder = s.keyConfigured ? '留空保持现有密钥，或输入新密钥覆盖…' : `粘贴 ${s.envVar}…`;
+            keyIn.addEventListener('input', () => {
+              state.cfgApiKey = keyIn.value;
+            });
+            drawer.appendChild(keyLabel);
+            drawer.appendChild(keyIn);
+          }
+
+          const epLabel = el('label', 'field-label', '自定义 Endpoint / Base URL（可选）');
+          const epIn = el('input', 'code-mono');
+          epIn.value = state.cfgEndpoint;
+          epIn.placeholder = s.endpoint || 'https://...';
+          epIn.addEventListener('input', () => {
+            state.cfgEndpoint = epIn.value;
+          });
+          drawer.appendChild(epLabel);
+          drawer.appendChild(epIn);
+        }
 
         const cfgTrigSel = document.createElement('select');
         for (const to of trigOpts) {
@@ -3353,7 +3799,9 @@ function renderSourcesTab(container: HTMLElement, snap: LibrarySnapshot): void {
           const res = await orca.plugin.request('sources.configure', {
             id: s.id,
             apiKey: state.cfgApiKey.trim() || undefined,
-            endpoint: state.cfgEndpoint.trim(),
+            endpoint: s.id === 'local_vault' ? undefined : state.cfgEndpoint.trim(),
+            localPath: s.id === 'local_vault' ? state.cfgLocalPath.trim() : undefined,
+            readOnlyDirs: s.id === 'local_vault' ? [...state.cfgReadOnlyDirs] : undefined,
             triggerMode: state.cfgTriggerMode,
             notes: state.cfgNotes,
             testAfterSave,

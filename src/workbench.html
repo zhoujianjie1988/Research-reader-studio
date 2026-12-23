@@ -2159,12 +2159,48 @@
         color: var(--accent);
         opacity: 1;
       }
+      .perm-box .row.nowrap {
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .perm-box .row.nowrap > .field-group {
+        min-width: 110px;
+      }
+      .sync-act-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .sync-act-row button {
+        flex: 1 1 82px;
+        min-width: 0;
+        white-space: nowrap;
+      }
+      .tree-sync-btn {
+        font-size: 11px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--muted-bg);
+        color: var(--fg);
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .tree-sync-btn:hover {
+        border-color: var(--accent-border);
+        color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .tree-sync-btn:disabled {
+        opacity: 0.55;
+        cursor: wait;
+      }
       html.is-mobile .perm-box {
-        padding: 10px;
-        gap: 8px;
+        padding: 11px;
+        gap: 9px;
       }
       html.is-mobile .perm-title {
-        font-size: 13px;
+        font-size: 13.5px;
       }
       html.is-mobile .perm-sub {
         font-size: 12px;
@@ -2187,13 +2223,38 @@
         padding: 6px 12px;
         font-size: 12.5px;
       }
+      html.is-mobile .tree-sync-btn {
+        min-height: 28px;
+        padding: 3px 9px;
+        font-size: 12px;
+      }
+      html.is-mobile .sync-act-row button,
+      html.is-mobile .perm-box .row.between button {
+        min-height: 38px;
+        font-size: 13px;
+        flex: 1 1 96px;
+      }
       html.is-mobile details.fold input,
-      html.is-mobile details.fold select {
+      html.is-mobile details.fold select,
+      html.is-mobile .source-cfg-drawer input,
+      html.is-mobile .source-cfg-drawer select {
         min-height: 40px;
         font-size: 14px;
       }
+      html.is-mobile .source-cfg-drawer .scan-chip {
+        min-height: 34px;
+        padding: 6px 12px;
+        font-size: 13px;
+      }
+      html.is-mobile .source-cfg-drawer .row button {
+        min-height: 38px;
+        font-size: 13px;
+      }
       html.is-mobile details.fold .row.nowrap {
         flex-wrap: wrap;
+      }
+      html.is-mobile details.fold .row.nowrap > .field-group {
+        flex: 1 1 130px !important;
       }
       html.is-mobile details.fold .confirm-toggle-row {
         padding: 9px 10px;

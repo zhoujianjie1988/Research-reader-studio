@@ -26,6 +26,7 @@ import {
   getLibraryStats,
   getObsidianGuardPolicyPath,
   getPendingProposal,
+  getSyncPasswordStatus,
   getTemplate,
   getUserConfigPath,
   getUserSourcesPath,
@@ -41,6 +42,8 @@ import {
   loadConfig,
   lookupBridgeEntry,
   normalizeRelDir,
+  normalizeSyncConfigShape,
+  normalizeWorkspaceHost,
   parseYamlFlat,
   proposeTemplatePatch,
   readVaultBinaryAsset,
@@ -49,7 +52,9 @@ import {
   removeInboxItem,
   renderMermaidDiagram,
   resolveDefaultConfigPath,
+  runFileSync,
   saveActiveEditorContext,
+  saveSyncPassword,
   saveUserDirectEdit,
   saveVaultFileDirect,
   scanLibrary,
@@ -65,6 +70,7 @@ import {
   syncObsidianGuardPolicy,
   syncSourceToBridge,
   testSourceConnectivity,
+  testSyncConnection,
   toggleScanDir,
   toggleWritableDir,
   updateBridgeMappingSource,
@@ -453,11 +459,38 @@ async function resolveRuntimeConfig(orca: OrcaWorkerApi): Promise<{
   const vaultRoot = asNonEmptyString(settings.vaultRoot);
   if (vaultRoot) overrides.vaultRoot = vaultRoot;
 
+  const configPath = resolveDefaultConfigPath();
+  let diskDefaultDir = '';
+  let diskScanDirs: string[] | null = null;
+  try {
+    if (configPath && fs.existsSync(configPath)) {
+      const rawDisk = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      if (typeof rawDisk?.defaultDir === 'string' && rawDisk.defaultDir.trim()) {
+        diskDefaultDir = rawDisk.defaultDir.trim();
+      }
+      if (Array.isArray(rawDisk?.scanDirs) && rawDisk.scanDirs.length > 0) {
+        diskScanDirs = rawDisk.scanDirs;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
   const defaultDir = asNonEmptyString(settings.defaultDir);
-  if (defaultDir) overrides.defaultDir = defaultDir;
+  if (defaultDir && !(defaultDir === 'orca_文章解读' && diskDefaultDir && diskDefaultDir !== 'orca_文章解读')) {
+    overrides.defaultDir = defaultDir;
+  }
 
   const scanDirs = parseScanDirsSetting(settings.scanDirs);
-  if (scanDirs) {
+  if (
+    scanDirs &&
+    !(
+      scanDirs.length === 1 &&
+      scanDirs[0] === 'orca_文章解读' &&
+      diskScanDirs &&
+      !diskScanDirs.includes('orca_文章解读')
+    )
+  ) {
     overrides.scanDirs = scanDirs;
   }
 
@@ -495,7 +528,6 @@ async function resolveRuntimeConfig(orca: OrcaWorkerApi): Promise<{
     overrides.defaultAgent = rawAgentSetting;
   }
 
-  const configPath = resolveDefaultConfigPath();
   let config: ResearchConfig;
   try {
     config = loadConfig(configPath, overrides);
@@ -593,8 +625,15 @@ function toSnapshotConfig(config: ResearchConfig, defaultAgent: string): Snapsho
   const writableDirs = Array.isArray(config.writableDirs)
     ? [...config.writableDirs]
     : [config.defaultDir];
+  const workspaceHost = normalizeWorkspaceHost(config.workspaceHost);
+  const syncConfig = normalizeSyncConfigShape(config.syncConfig);
+  const syncSecret = getSyncPasswordStatus(syncConfig);
   return {
     vaultRoot: config.vaultRoot,
+    workspaceHost,
+    syncConfig,
+    syncPasswordConfigured: syncSecret.configured,
+    syncPasswordMasked: syncSecret.masked,
     defaultDir: config.defaultDir,
     scanDirs: [...config.scanDirs],
     writableDirs,
@@ -630,6 +669,8 @@ function maybeSyncSharedConfig(
     const merged: ResearchConfig = {
       ...diskConfig,
       vaultRoot: nextConfig.vaultRoot,
+      workspaceHost: normalizeWorkspaceHost(nextConfig.workspaceHost, diskConfig.workspaceHost),
+      syncConfig: normalizeSyncConfigShape(nextConfig.syncConfig, diskConfig.syncConfig),
       defaultDir: nextConfig.defaultDir,
       scanDirs: [...nextConfig.scanDirs],
       writableDirs: Array.isArray(nextConfig.writableDirs)
@@ -661,6 +702,45 @@ function maybeSyncSharedConfig(
   } catch (err) {
     orca.log(`shared config sync skipped: ${errorMessage(err)}`);
   }
+}
+
+let syncIntervalHandle: ReturnType<typeof setInterval> | null = null;
+let syncRunning = false;
+
+function stopSyncTimer(): void {
+  if (syncIntervalHandle) {
+    clearInterval(syncIntervalHandle);
+    syncIntervalHandle = null;
+  }
+}
+
+function refreshSyncTimer(orca: OrcaWorkerApi, config: ResearchConfig): void {
+  stopSyncTimer();
+  if (process.env.NODE_TEST_CONTEXT) return;
+  const sc = normalizeSyncConfigShape(config.syncConfig);
+  if (!sc.enabled || !sc.remoteHost || !sc.remotePath || sc.intervalMinutes <= 0) return;
+  const intervalMs = Math.max(60_000, sc.intervalMinutes * 60_000);
+  syncIntervalHandle = setInterval(async () => {
+    if (syncRunning) return;
+    syncRunning = true;
+    try {
+      const { config: latestCfg, configPath } = await resolveRuntimeConfig(orca);
+      const latestSc = normalizeSyncConfigShape(latestCfg.syncConfig);
+      if (!latestSc.enabled || !latestSc.remoteHost || !latestSc.remotePath) return;
+      const res = await runFileSync(latestCfg, latestSc, {
+        configPath: configPath || getUserConfigPath(),
+      });
+      orca.log(`scheduled file sync: ${res.message}`);
+      if (res.changedCount > 0) {
+        const refreshed = (await resolveRuntimeConfig(orca)).config;
+        await broadcastLibraryChange(orca, getLibraryStats(refreshed), refreshed);
+      }
+    } catch (err) {
+      orca.log(`scheduled file sync failed: ${errorMessage(err)}`);
+    } finally {
+      syncRunning = false;
+    }
+  }, intervalMs);
 }
 
 function closeDirWatchers(): void {
@@ -2445,6 +2525,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (typeof input.vaultRoot === 'string' && input.vaultRoot.trim()) {
           patch.vaultRoot = input.vaultRoot.trim();
         }
+        if (input.workspaceHost && typeof input.workspaceHost === 'object') {
+          patch.workspaceHost = normalizeWorkspaceHost(input.workspaceHost, config.workspaceHost);
+        }
+        if (input.syncConfig && typeof input.syncConfig === 'object') {
+          patch.syncConfig = normalizeSyncConfigShape(input.syncConfig, config.syncConfig);
+        }
         if (typeof input.defaultDir === 'string' && input.defaultDir.trim()) {
           patch.defaultDir = input.defaultDir.trim();
         }
@@ -2490,7 +2576,14 @@ export default function activate(orca: OrcaWorkerApi): void {
           }
         }
 
+        if (input.clearSyncPassword) {
+          saveSyncPassword('', { secretKey: saved.config.syncConfig?.secretKey });
+        } else if (typeof input.syncPassword === 'string' && input.syncPassword.trim()) {
+          saveSyncPassword(input.syncPassword.trim(), { secretKey: saved.config.syncConfig?.secretKey });
+        }
+
         refreshDirWatchers(orca, saved.config);
+        refreshSyncTimer(orca, saved.config);
         await broadcastLibraryChange(orca, getLibraryStats(saved.config), saved.config);
         return {
           ok: true,
@@ -2498,8 +2591,8 @@ export default function activate(orca: OrcaWorkerApi): void {
           vaultExists: saved.vaultExists,
           configPath: saved.configPath,
           message: saved.vaultExists
-            ? '存储路径与环境配置已保存并生效'
-            : '配置已保存（注意：Vault 目录当前尚不存在）',
+            ? '工作目录与环境配置已保存并生效'
+            : '配置已保存（注意：工作目录当前尚不存在）',
         };
       } catch (err) {
         return {
@@ -3218,6 +3311,14 @@ export default function activate(orca: OrcaWorkerApi): void {
           upsertPayload.envVar = String(input.envVar).trim();
           shouldUpsert = true;
         }
+        if (input.localPath !== undefined) {
+          upsertPayload.localPath = String(input.localPath).trim();
+          shouldUpsert = true;
+        }
+        if (Array.isArray(input.readOnlyDirs)) {
+          upsertPayload.readOnlyDirs = input.readOnlyDirs;
+          shouldUpsert = true;
+        }
         if (input.notes !== undefined) {
           upsertPayload.notes = String(input.notes).trim();
           shouldUpsert = true;
@@ -3381,9 +3482,87 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: true };
     })
   );
+
+  // Panel Request 57: sync.save
+  disposables.push(
+    orca.panels.handle('sync.save', async (input) => {
+      try {
+        const { config, configPath } = await resolveRuntimeConfig(orca);
+        const nextSync = normalizeSyncConfigShape(input?.syncConfig, config.syncConfig);
+        const targetConfigPath = process.env.NODE_TEST_CONTEXT
+          ? path.join(os.tmpdir(), `rr-worker-sync-cfg-${process.pid}.json`)
+          : configPath || getUserConfigPath();
+        const saved = updateStorageConfig(config, { syncConfig: nextSync }, { configPath: targetConfigPath });
+        if (input?.clearSyncPassword) {
+          saveSyncPassword('', { secretKey: nextSync.secretKey });
+        } else if (typeof input?.syncPassword === 'string' && input.syncPassword.trim()) {
+          saveSyncPassword(input.syncPassword.trim(), { secretKey: nextSync.secretKey });
+        }
+        refreshSyncTimer(orca, saved.config);
+        await broadcastLibraryChange(orca, getLibraryStats(saved.config), saved.config);
+        const pwStatus = getSyncPasswordStatus(saved.config.syncConfig);
+        return {
+          ok: true,
+          syncConfig: saved.config.syncConfig,
+          syncPasswordConfigured: pwStatus.configured,
+          syncPasswordMasked: pwStatus.masked,
+          message: nextSync.enabled
+            ? `文件同步配置已保存（${nextSync.intervalMinutes > 0 ? `每 ${nextSync.intervalMinutes} 分钟自动同步` : '手动触发'}）`
+            : '文件同步配置已保存（当前未开启定时同步）',
+        };
+      } catch (err) {
+        return { ok: false, code: errorCode(err), message: errorMessage(err) };
+      }
+    })
+  );
+
+  // Panel Request 58: sync.test
+  disposables.push(
+    orca.panels.handle('sync.test', async (input) => {
+      try {
+        const { config } = await resolveRuntimeConfig(orca);
+        const res = await testSyncConnection(config, input?.syncConfig || {}, {
+          passwordOverride: input?.syncPassword || '',
+        });
+        return res;
+      } catch (err) {
+        return { ok: false, connected: false, hasRsync: false, message: errorMessage(err) };
+      }
+    })
+  );
+
+  // Panel Request 59: sync.run
+  disposables.push(
+    orca.panels.handle('sync.run', async (input) => {
+      try {
+        const { config, configPath } = await resolveRuntimeConfig(orca);
+        const targetConfigPath = process.env.NODE_TEST_CONTEXT
+          ? undefined
+          : configPath || getUserConfigPath();
+        const res = await runFileSync(config, input?.syncConfig || {}, {
+          configPath: targetConfigPath,
+          dryRun: Boolean(input?.dryRun),
+          passwordOverride: input?.syncPassword || '',
+        });
+        if (res.ok && !input?.dryRun) {
+          const refreshed = (await resolveRuntimeConfig(orca)).config;
+          await broadcastLibraryChange(orca, getLibraryStats(refreshed), refreshed);
+        }
+        return res;
+      } catch (err) {
+        return { ok: false, message: errorMessage(err) };
+      }
+    })
+  );
+
+  // Start periodic sync scheduler if configured
+  void resolveRuntimeConfig(orca)
+    .then(({ config }) => refreshSyncTimer(orca, config))
+    .catch(() => {});
 }
 
 export function deactivate(): void {
+  stopSyncTimer();
   closeDirWatchers();
   for (const item of disposables) {
     try {

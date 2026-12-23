@@ -320,6 +320,81 @@ export function getObsidianGuardPolicyPath() {
   return path.join(os.homedir(), '.gemini', 'config', 'plugins', 'obsidian-guard', 'policy.json');
 }
 
+export function normalizeWorkspaceHost(raw = {}, fallback = {}) {
+  const base = fallback && typeof fallback === 'object' ? fallback : {};
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const mode = src.mode === 'remote' ? 'remote' : src.mode === 'local' ? 'local' : base.mode === 'remote' ? 'remote' : 'local';
+  const rawPort = src.port !== undefined ? Number(src.port) : Number(base.port);
+  const port = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 22;
+  const host = String(src.host !== undefined ? src.host : base.host || '127.0.0.1').trim() || '127.0.0.1';
+  const user = String(src.user !== undefined ? src.user : base.user || '').trim();
+  const remotePath = String(src.remotePath !== undefined ? src.remotePath : base.remotePath || '').trim();
+  return { mode, host, port, user, remotePath };
+}
+
+export function normalizeSyncConfigShape(raw = {}, fallback = {}) {
+  const base = fallback && typeof fallback === 'object' ? fallback : {};
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const validDirs = new Set(['push', 'pull', 'bidirectional']);
+  const direction = validDirs.has(src.direction)
+    ? src.direction
+    : validDirs.has(base.direction)
+      ? base.direction
+      : 'push';
+  const rawPort = src.remotePort !== undefined ? Number(src.remotePort) : Number(base.remotePort);
+  const remotePort = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 22;
+  const rawInterval = src.intervalMinutes !== undefined ? Number(src.intervalMinutes) : Number(base.intervalMinutes);
+  const intervalMinutes = Number.isFinite(rawInterval) && rawInterval >= 0 ? Math.floor(rawInterval) : 0;
+  const authType = src.authType === 'key' ? 'key' : src.authType === 'password' ? 'password' : base.authType || 'password';
+  const secretKey =
+    typeof src.secretKey === 'string' && /^[A-Z][A-Z0-9_]*$/.test(src.secretKey.trim())
+      ? src.secretKey.trim()
+      : base.secretKey || 'SYNC_SSH_PASSWORD';
+  return {
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : Boolean(base.enabled),
+    direction,
+    intervalMinutes,
+    remoteHost: String(src.remoteHost !== undefined ? src.remoteHost : base.remoteHost || '').trim(),
+    remotePort,
+    remoteUser: String(src.remoteUser !== undefined ? src.remoteUser : base.remoteUser || 'root').trim() || 'root',
+    remotePath: String(src.remotePath !== undefined ? src.remotePath : base.remotePath || '').trim(),
+    authType,
+    secretKey,
+    deleteExtra: typeof src.deleteExtra === 'boolean' ? src.deleteExtra : Boolean(base.deleteExtra),
+    lastSyncAt: String(src.lastSyncAt !== undefined ? src.lastSyncAt : base.lastSyncAt || ''),
+    lastSyncStatus: String(src.lastSyncStatus !== undefined ? src.lastSyncStatus : base.lastSyncStatus || ''),
+    lastSyncMessage: String(src.lastSyncMessage !== undefined ? src.lastSyncMessage : base.lastSyncMessage || ''),
+  };
+}
+
+export function detectOuterObsidianRoot(workspaceRoot, explicitOuter = '') {
+  if (typeof explicitOuter === 'string' && explicitOuter.trim()) {
+    return path.resolve(expandHomePath(explicitOuter.trim()));
+  }
+  const absWs = workspaceRoot ? path.resolve(expandHomePath(workspaceRoot)) : '';
+  if (!absWs) return '';
+  // Walk up to find an ancestor directory containing `.obsidian`
+  let cur = path.dirname(absWs);
+  for (let i = 0; i < 6; i += 1) {
+    if (!cur || cur === path.dirname(cur)) break;
+    try {
+      if (fs.existsSync(path.join(cur, '.obsidian'))) {
+        return cur;
+      }
+    } catch {
+      // ignore
+    }
+    cur = path.dirname(cur);
+  }
+  // Fallback: check discovered vaults that contain workspaceRoot
+  const discovered = discoverObsidianVaults();
+  for (const v of discovered) {
+    const vp = path.resolve(v.path);
+    if (absWs === vp || absWs.startsWith(vp + path.sep)) return vp;
+  }
+  return '';
+}
+
 export function isDirWritable(config, relDir) {
   if (typeof relDir !== 'string' || !relDir.trim()) return false;
   let normalized;
@@ -339,9 +414,17 @@ export function syncObsidianGuardPolicy(config, { policyPath } = {}) {
     return { synced: false, skipped: true, policyPath: getObsidianGuardPolicyPath() };
   }
   const target = policyPath ? path.resolve(expandHomePath(policyPath)) : getObsidianGuardPolicyPath();
+  const workspaceRoot = path.resolve(expandHomePath(config?.vaultRoot || DEFAULT_VAULT_ROOT));
+  const outerVaultRoot = detectOuterObsidianRoot(workspaceRoot, config?.outerVaultRoot || '') || workspaceRoot;
+  const wsHost = normalizeWorkspaceHost(config?.workspaceHost);
   const writableDirs = dedupeWritableDirs(config?.writableDirs, config?.defaultDir || DEFAULT_DIR);
   const payload = {
-    vaultRoot: path.resolve(expandHomePath(config?.vaultRoot || DEFAULT_VAULT_ROOT)),
+    workspaceRoot,
+    workspaceMode: wsHost.mode,
+    vaultRoot: outerVaultRoot,
+    requireWorkspaceConfirm: config?.requireConfirmOnWrite !== false,
+    requireOuterDoubleConfirm: true,
+    // Legacy compatibility fields
     writableDirs,
     requireHumanConfirm: config?.requireConfirmOnWrite !== false,
     updatedAt: new Date().toISOString(),
@@ -367,6 +450,8 @@ export function buildDefaultConfig() {
   const kitDir = getBundledKitDir();
   return {
     vaultRoot: discovered[0]?.path || path.join(os.homedir(), 'Documents', 'ResearchVault'),
+    workspaceHost: normalizeWorkspaceHost(),
+    syncConfig: normalizeSyncConfigShape(),
     defaultDir: DEFAULT_DIR,
     scanDirs: [DEFAULT_DIR],
     writableDirs: [DEFAULT_DIR],
@@ -472,10 +557,15 @@ export function loadConfig(configPath, overrides = {}) {
   const rawAgent = typeof merged.defaultAgent === 'string' ? merged.defaultAgent.trim() : 'auto';
   const defaultAgent = allowedAgents.has(rawAgent) ? rawAgent : 'auto';
 
+  const workspaceHost = normalizeWorkspaceHost(overrides?.workspaceHost, fileConfig.workspaceHost);
+  const syncConfig = normalizeSyncConfigShape(overrides?.syncConfig, fileConfig.syncConfig);
+
   return {
     ...fileConfig,
     ...cleanOverrides,
     vaultRoot: resolveMaybeRelative(merged.vaultRoot, baseDir, defaults.vaultRoot),
+    workspaceHost,
+    syncConfig,
     defaultDir,
     scanDirs,
     writableDirs,
@@ -516,6 +606,8 @@ export function saveConfig(configPath, nextConfig) {
   const serializable = {
     ...nextConfig,
     vaultRoot: path.resolve(expandHomePath(nextConfig.vaultRoot || defaults.vaultRoot)),
+    workspaceHost: normalizeWorkspaceHost(nextConfig.workspaceHost),
+    syncConfig: normalizeSyncConfigShape(nextConfig.syncConfig),
     defaultDir,
     scanDirs: dedupeScanDirs(nextConfig.scanDirs, defaultDir),
     writableDirs: dedupeWritableDirs(nextConfig.writableDirs, defaultDir),
@@ -643,9 +735,14 @@ export function updateStorageConfig(
       ? patch.defaultAgent.trim()
       : base.defaultAgent || 'auto';
 
+  const nextWorkspaceHost = normalizeWorkspaceHost(patch.workspaceHost, base.workspaceHost);
+  const nextSyncConfig = normalizeSyncConfigShape(patch.syncConfig, base.syncConfig);
+
   const nextConfig = {
     ...base,
     vaultRoot: nextVault,
+    workspaceHost: nextWorkspaceHost,
+    syncConfig: nextSyncConfig,
     defaultDir: nextDefaultDir,
     scanDirs: nextScanDirs,
     writableDirs: nextWritableDirs,

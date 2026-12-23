@@ -1593,10 +1593,10 @@ export function renderWorkbenchVisualHtml({
   defaultTemplateId = '',
   defaultTemplateVersion = '',
   sourcesSnapshot = null,
-  defaultDir = 'orca_文章解读',
+  defaultDir = '文章研读',
   vaultRoot = '',
-  dirsInfo = null,
-  writableDirs = null,
+  workspaceHost = null,
+  syncConfig = null,
   requireConfirmOnWrite = true,
   pendingProposalIds = [],
 } = {}) {
@@ -1606,37 +1606,24 @@ export function renderWorkbenchVisualHtml({
     (t) => t && t.status !== 'archived'
   );
   const pendingCount = Array.isArray(pendingProposalIds) ? pendingProposalIds.length : 0;
-  const resolvedWritableDirs = Array.isArray(writableDirs)
-    ? writableDirs
-    : Array.isArray(dirsInfo?.writableDirs)
-      ? dirsInfo.writableDirs
-      : [defaultDir || 'orca_文章解读'];
-  const writableSet = new Set(resolvedWritableDirs);
-  const allTopDirs = Array.from(
-    new Set([
-      defaultDir || 'orca_文章解读',
-      ...resolvedWritableDirs,
-      ...((Array.isArray(dirsInfo?.dirs) ? dirsInfo.dirs : [])
-        .map((d) => String(d?.relDir || '').split('/')[0])
-        .filter(Boolean)),
-    ])
-  ).sort((a, b) => {
-    const aw = writableSet.has(a);
-    const bw = writableSet.has(b);
-    if (aw !== bw) return aw ? -1 : 1;
-    const ad = a === defaultDir;
-    const bd = b === defaultDir;
-    if (ad !== bd) return ad ? -1 : 1;
-    return a.localeCompare(b, 'zh-CN');
-  });
+  const wsMode = workspaceHost?.mode === 'remote' ? 'remote' : 'local';
+  const wsHost = workspaceHost?.host || '127.0.0.1';
+  const syncEnabled = Boolean(syncConfig?.enabled && syncConfig?.remoteHost);
+  const syncDirLabel =
+    syncConfig?.direction === 'pull'
+      ? '单向拉取'
+      : syncConfig?.direction === 'bidirectional'
+        ? '双向增量'
+        : '单向推送';
 
   const statBadges = [
     `<span class="badge badge-warn">草稿 ${Number(stats.drafts ?? safeDrafts.length)}</span>`,
     `<span class="badge">未读 ${Number(stats.unread ?? 0)}</span>`,
     `<span class="badge badge-warn">待审 ${Number(stats.pendingReview ?? 0)}</span>`,
     `<span class="badge badge-ok">已入库 ${Number(stats.ingested ?? safeRecent.length)}</span>`,
-    `<span class="badge">默认目录：${escapeHtml(defaultDir || 'orca_文章解读')}</span>`,
-    `<span class="badge badge-primary">🛡️ 可写 ${writableSet.size} · 其余只读</span>`,
+    `<span class="badge">默认目录：${escapeHtml(defaultDir || '文章研读')}</span>`,
+    `<span class="badge badge-primary">${wsMode === 'remote' ? `☁️ ${escapeHtml(wsHost)}` : `🗂️ ${escapeHtml(wsHost)}`}</span>`,
+    ...(syncEnabled ? [`<span class="badge badge-ok">🔄 同步已启用</span>`] : []),
     ...(pendingCount > 0 ? [`<span class="badge badge-primary">待确认修改 ${pendingCount}</span>`] : []),
   ].join('');
 
@@ -1729,6 +1716,17 @@ export function renderWorkbenchVisualHtml({
   const engineBadgesHtml = readyEngineItems
     .map((s) => `<span class="badge">${escapeHtml(s.name)}</span>`)
     .join('');
+  const localVaultSrc = allSources.find((s) => s.id === 'local_vault');
+  const localScopeHtml =
+    localVaultSrc && localVaultSrc.resolvedLocalPath
+      ? `<div class="wb-item">
+          <div class="wb-item-meta"><span>🔒 本地只读检索路径：${escapeHtml(localVaultSrc.resolvedLocalPath)}${
+            Array.isArray(localVaultSrc.readOnlyDirs) && localVaultSrc.readOnlyDirs.length > 0
+              ? `（细化：${escapeHtml(localVaultSrc.readOnlyDirs.join(' / '))}）`
+              : '（全库只读）'
+          }</span></div>
+        </div>`
+      : '';
   const sourceBadgesHtml = readySourceItems
     .map((s) =>
       s.triggerMode === 'deep_only'
@@ -1737,25 +1735,21 @@ export function renderWorkbenchVisualHtml({
     )
     .join('');
 
-  const dirsPermHtml = allTopDirs
-    .map((dirName) => {
-      const isW = writableSet.has(dirName);
-      const isDef = dirName === defaultDir;
-      return `<div class="wb-item">
-        <div class="wb-item-title">${isW ? '📂' : '📁'} ${escapeHtml(dirName)}${isDef ? ' <span class="badge">默认</span>' : ''}</div>
+  const syncSummaryHtml = syncConfig?.remoteHost
+    ? `<div class="wb-item">
+        <div class="wb-item-title">🔄 云端同步：${escapeHtml(syncConfig.remoteUser || 'root')}@${escapeHtml(syncConfig.remoteHost)}:${escapeHtml(String(syncConfig.remotePort || 22))}</div>
         <div class="wb-item-meta">
-          <span class="badge ${isW ? 'badge-primary' : ''}">${isW ? '✎ 可写（需确认）' : '🔒 只读'}</span>
+          <span class="badge">${escapeHtml(syncConfig.remotePath || '未填路径')}</span>
+          <span class="badge badge-primary">${escapeHtml(syncDirLabel)}</span>
+          <span class="badge">${syncConfig.intervalMinutes > 0 ? `每 ${syncConfig.intervalMinutes} 分钟` : '仅手动'}</span>
         </div>
+        ${syncConfig.lastSyncMessage ? `<div class="wb-empty">${escapeHtml(syncConfig.lastSyncMessage)}</div>` : ''}
         <div class="cv-cmd-row">
-          ${
-            isW
-              ? `<button type="button" class="cv-cmd" data-cmd="设为只读 ${escapeHtml(dirName)}">🔒 设为只读</button>`
-              : `<button type="button" class="cv-cmd cv-cmd-primary" data-cmd="设为可写 ${escapeHtml(dirName)}">✎ 设为可写</button>`
-          }
+          <button type="button" class="cv-cmd cv-cmd-primary" data-cmd="立即同步">🔄 立即同步</button>
+          <button type="button" class="cv-cmd" data-cmd="同步状态">查看同步状态</button>
         </div>
-      </div>`;
-    })
-    .join('');
+      </div>`
+    : '<div class="wb-empty">尚未配置云端文件同步（可在桌面端「工作目录与文件同步」中填写）。</div>';
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -1782,19 +1776,16 @@ export function renderWorkbenchVisualHtml({
   </section>
 
   <details class="wb-fold">
-    <summary>🛡️ Obsidian 目录权限（可写 ${writableSet.size} · 其余只读${requireConfirmOnWrite ? ' · 写入需确认' : ''}）</summary>
+    <summary>🗂️ 工作目录与文件同步（${wsMode === 'remote' ? '云端' : escapeHtml(wsHost)}${syncEnabled ? ' · 同步已启用' : ''}）</summary>
     <div class="wb-list">
       <div class="wb-item">
+        <div class="wb-item-title">${wsMode === 'remote' ? '☁️ 云端工作目录' : '🗂️ 本机工作目录'}（${escapeHtml(wsHost)}）</div>
         <div class="wb-item-meta">
-          <span>Vault：${escapeHtml(vaultRoot || '已配置')}</span>
-          <span class="badge ${requireConfirmOnWrite ? 'badge-ok' : 'badge-warn'}">${requireConfirmOnWrite ? '✓ 写入前人工确认' : '已关闭强制确认'}</span>
-        </div>
-        <div class="cv-cmd-row">
-          <button type="button" class="cv-cmd" data-cmd="${requireConfirmOnWrite ? '关闭写入确认' : '开启写入确认'}">${requireConfirmOnWrite ? '关闭写入确认' : '✓ 开启写入确认'}</button>
-          <button type="button" class="cv-cmd" data-cmd="权限">查看权限详情</button>
+          <span class="badge">${escapeHtml(vaultRoot || '已配置')}</span>
+          <span class="badge ${requireConfirmOnWrite ? 'badge-ok' : 'badge-warn'}">${wsMode === 'remote' ? '云端账号决定权限' : requireConfirmOnWrite ? '✓ 统一权限 · 操作前确认' : '统一权限'}</span>
         </div>
       </div>
-      ${dirsPermHtml}
+      ${syncSummaryHtml}
     </div>
   </details>
 
@@ -1819,6 +1810,7 @@ export function renderWorkbenchVisualHtml({
         <div class="wb-item-meta"><span>二、专用数据源（插件直连 · 免 Key）</span></div>
         <div class="cv-cmd-row">${sourceBadgesHtml || '<span class="wb-empty">无</span>'}</div>
       </div>
+      ${localScopeHtml}
       <div class="wb-empty">标准模式：只跑智能体自带 + 本地 Vault（极速）<br />深度模式：额外启用 OpenAlex / arXiv / GitHub</div>
       <div class="wb-depth-row">
         <div class="wb-item-meta">
@@ -1885,7 +1877,6 @@ export async function writeChatVisualFile(config, payload = {}) {
       .slice(0, 6);
     const templates = listTemplates(config).filter((t) => t.status !== 'archived');
     const sourcesSnapshot = listSourcesWithStatus(config);
-    const dirsInfo = listVaultDirs(config);
     const displayTitle = payload.title ? String(payload.title).trim() : '📱 手机研读工作台';
     const html = renderWorkbenchVisualHtml({
       title: displayTitle,
@@ -1896,10 +1887,10 @@ export async function writeChatVisualFile(config, payload = {}) {
       defaultTemplateId: config.defaultTemplateId || config.defaultTemplate || '',
       defaultTemplateVersion: config.defaultTemplateVersion || '',
       sourcesSnapshot,
-      defaultDir: config.defaultDir || 'orca_文章解读',
+      defaultDir: config.defaultDir || '文章研读',
       vaultRoot: config.vaultRoot || '',
-      dirsInfo,
-      writableDirs: dirsInfo.writableDirs,
+      workspaceHost: config.workspaceHost || null,
+      syncConfig: config.syncConfig || null,
       requireConfirmOnWrite: config.requireConfirmOnWrite !== false,
       pendingProposalIds: Array.isArray(payload.pendingProposalIds) ? payload.pendingProposalIds : [],
     });

@@ -3,8 +3,8 @@
   "execution": "trusted-worker",
   "id": "research-reader-studio",
   "name": "Research Reader Studio",
-  "version": "1.1.0",
-  "description": "本地优先的白盒深度研究与 Obsidian 知识工作台：单行工具栏纯净可编辑「研读」与源码双态、Obsidian 目录级读写权限与人工确认门控、桌面与手机双端工作台闭环、3 项智能体自带能力 + 4 项免 Key 专用源、2 套大白话提示词蓝图与 39 个 MCP 工具。",
+  "version": "1.2.0",
+  "description": "本地优先的白盒深度研究与工作目录同步工作台：工作目录树状视图（支持本机 127.0.0.1 与云端）、增量文件同步（推送/拉取/双向）、检索源本地只读路径细化、双级人工确认安全门控与桌面/手机双端闭环。",
   "license": "MIT",
   "repository": "https://github.com/zhoujianjie1988/Research-reader-studio",
   "engines": {

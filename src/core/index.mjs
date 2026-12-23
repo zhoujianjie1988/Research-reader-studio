@@ -25,11 +25,26 @@ export {
   setConfirmTemplateBeforeRun,
   toggleScanDir,
   getObsidianGuardPolicyPath,
+  normalizeWorkspaceHost,
+  normalizeSyncConfigShape,
+  detectOuterObsidianRoot,
   isDirWritable,
   syncObsidianGuardPolicy,
   toggleWritableDir,
   setRequireConfirmOnWrite,
 } from './config.mjs';
+
+export {
+  SYNC_DIRECTIONS,
+  SYNC_SECRET_ENV_VAR,
+  buildDefaultSyncConfig,
+  normalizeSyncConfig,
+  validateSyncTarget,
+  getSyncPasswordStatus,
+  saveSyncPassword,
+  testSyncConnection,
+  runFileSync,
+} from './file_sync.mjs';
 
 export {
   splitFrontmatter,
@@ -112,6 +127,8 @@ export {
   getDefaultSourcesRegistry,
   loadSourcesRegistry,
   saveSourcesRegistry,
+  listLocalSourceDirs,
+  resolveLocalVaultSourceScope,
   computeSourceAvailability,
   buildFallbackChains,
   listSourcesWithStatus,

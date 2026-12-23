@@ -736,7 +736,10 @@ export function readVaultFile(config, relPath, { maxChars } = {}) {
   };
 }
 
-export function searchVaultFiles(config, { query, dir = '', limit = 20, maxSnippetChars = 240 } = {}) {
+export function searchVaultFiles(
+  config,
+  { query, dir = '', limit = 20, maxSnippetChars = 240, searchRoot = '', allowedDirs = null } = {}
+) {
   const rawQuery = typeof query === 'string' ? query.trim() : '';
   if (!rawQuery) {
     return { ok: true, query: '', matches: [] };
@@ -750,11 +753,20 @@ export function searchVaultFiles(config, { query, dir = '', limit = 20, maxSnipp
     return { ok: true, query: rawQuery, matches: [] };
   }
 
-  const listed = listVaultFiles(config, { dir, recursive: true, limit: 2000 });
+  const effectiveConfig = searchRoot ? { ...config, vaultRoot: path.resolve(searchRoot) } : config;
+  const listed = listVaultFiles(effectiveConfig, { dir, recursive: true, limit: 2000 });
+  const allowedList = Array.isArray(allowedDirs) && allowedDirs.length > 0
+    ? allowedDirs.map((d) => String(d || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')).filter(Boolean)
+    : null;
   const matches = [];
-  const vaultRoot = path.resolve(config.vaultRoot);
+  const vaultRoot = path.resolve(effectiveConfig.vaultRoot);
 
   for (const file of listed.files) {
+    if (allowedList) {
+      const relNorm = String(file.relPath || '').replace(/\\/g, '/');
+      const hit = allowedList.some((prefix) => relNorm === prefix || relNorm.startsWith(`${prefix}/`));
+      if (!hit) continue;
+    }
     const absPath = path.join(vaultRoot, file.relPath);
     let raw = '';
     try {

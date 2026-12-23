@@ -14,8 +14,37 @@ export const READ_STATUSES: readonly ReadStatus[];
 export const REVIEW_STATUSES: readonly ReviewStatus[];
 export const SOURCE_TYPES: readonly SourceType[];
 
+export type SyncDirection = 'push' | 'pull' | 'bidirectional';
+
+export interface WorkspaceHostConfig {
+  mode: 'local' | 'remote';
+  host: string;
+  port: number;
+  user: string;
+  remotePath: string;
+}
+
+export interface FileSyncConfig {
+  enabled: boolean;
+  direction: SyncDirection;
+  intervalMinutes: number;
+  remoteHost: string;
+  remotePort: number;
+  remoteUser: string;
+  remotePath: string;
+  authType: 'password' | 'key';
+  secretKey: string;
+  deleteExtra: boolean;
+  lastSyncAt: string;
+  lastSyncStatus: string;
+  lastSyncMessage: string;
+}
+
 export interface ResearchConfig {
   vaultRoot: string;
+  workspaceHost?: WorkspaceHostConfig;
+  syncConfig?: FileSyncConfig;
+  outerVaultRoot?: string;
   defaultDir: string;
   scanDirs: string[];
   writableDirs?: string[];
@@ -71,6 +100,9 @@ export interface ResearchSourceItem {
   endpoint: string;
   domains: string[];
   localPath: string;
+  readOnlyDirs?: string[];
+  resolvedLocalPath?: string;
+  availableSubdirs?: string[];
   notes: string;
   status?: SourceAvailabilityStatus;
   statusLabel?: string;
@@ -468,6 +500,60 @@ export function toggleScanDir(
   config: ResearchConfig;
 };
 export function getObsidianGuardPolicyPath(): string;
+export function normalizeWorkspaceHost(
+  raw?: Partial<WorkspaceHostConfig>,
+  fallback?: Partial<WorkspaceHostConfig>
+): WorkspaceHostConfig;
+export function normalizeSyncConfigShape(
+  raw?: Partial<FileSyncConfig>,
+  fallback?: Partial<FileSyncConfig>
+): FileSyncConfig;
+export function detectOuterObsidianRoot(workspaceRoot: string, explicitOuter?: string): string;
+export function listLocalSourceDirs(rootPath: string): string[];
+export function resolveLocalVaultSourceScope(
+  config: ResearchConfig,
+  sourceItem?: Partial<ResearchSourceItem> | null
+): { rootPath: string; readOnlyDirs: string[]; availableSubdirs: string[] };
+export function getSyncPasswordStatus(
+  syncCfg?: Partial<FileSyncConfig>,
+  options?: { secretsPath?: string }
+): { secretKey: string; configured: boolean; masked: string; source: string };
+export function saveSyncPassword(
+  password: string,
+  options?: { secretKey?: string; secretsPath?: string }
+): { ok: boolean; envVar: string; configured: boolean; masked: string; secretsPath: string };
+export function testSyncConnection(
+  config: ResearchConfig,
+  overrideSync?: Partial<FileSyncConfig>,
+  options?: { passwordOverride?: string; secretsPath?: string }
+): Promise<{
+  ok: boolean;
+  connected: boolean;
+  hasRsync: boolean;
+  pathExists?: boolean;
+  remoteUser?: string;
+  remoteHostName?: string;
+  diskFree?: string;
+  hasRootAutodl?: boolean;
+  hasSlashAutodl?: boolean;
+  latencyMs: number;
+  message: string;
+}>;
+export function runFileSync(
+  config: ResearchConfig,
+  overrideSync?: Partial<FileSyncConfig>,
+  options?: { configPath?: string; dryRun?: boolean; passwordOverride?: string; secretsPath?: string }
+): Promise<{
+  ok: boolean;
+  dryRun: boolean;
+  direction: SyncDirection;
+  changedCount: number;
+  changes: string[];
+  elapsedMs: number;
+  lastSyncAt: string;
+  syncConfig: FileSyncConfig;
+  message: string;
+}>;
 export function isDirWritable(config: ResearchConfig, relDir: string): boolean;
 export function syncObsidianGuardPolicy(
   config: ResearchConfig,

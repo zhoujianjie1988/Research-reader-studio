@@ -2,6 +2,7 @@ import type {
   ArticleRecord,
   AttachmentMode,
   DiscoveredVault,
+  FileSyncConfig,
   InboxItem,
   LibraryStats,
   LintResult,
@@ -17,16 +18,19 @@ import type {
   SourceAvailabilityStatus,
   SourceKind,
   SourceTriggerMode,
+  SyncDirection,
   TemplateDetail,
   TemplateMeta,
   VaultDirEntry,
   VaultFileEntry,
+  WorkspaceHostConfig,
 } from './core/index.mjs';
 
 export type {
   ArticleRecord,
   AttachmentMode,
   DiscoveredVault,
+  FileSyncConfig,
   InboxItem,
   LibraryStats,
   LintResult,
@@ -42,10 +46,12 @@ export type {
   SourceAvailabilityStatus,
   SourceKind,
   SourceTriggerMode,
+  SyncDirection,
   TemplateDetail,
   TemplateMeta,
   VaultDirEntry,
   VaultFileEntry,
+  WorkspaceHostConfig,
 };
 
 export interface TemplateListItem extends TemplateMeta {
@@ -65,6 +71,10 @@ export interface AutomationSummary {
 
 export interface SnapshotConfig {
   vaultRoot: string;
+  workspaceHost: WorkspaceHostConfig;
+  syncConfig: FileSyncConfig;
+  syncPasswordConfigured: boolean;
+  syncPasswordMasked: string;
   defaultDir: string;
   scanDirs: string[];
   writableDirs: string[];
@@ -543,6 +553,10 @@ export interface VaultAdoptOutput {
 
 export interface ConfigUpdateStorageInput {
   vaultRoot?: string;
+  workspaceHost?: Partial<WorkspaceHostConfig>;
+  syncConfig?: Partial<FileSyncConfig>;
+  syncPassword?: string;
+  clearSyncPassword?: boolean;
   defaultDir?: string;
   draftsDir?: string;
   templatesDir?: string;
@@ -933,8 +947,59 @@ export interface SourcesConfigureInput {
   endpoint?: string;
   triggerMode?: SourceTriggerMode;
   envVar?: string;
+  localPath?: string;
+  readOnlyDirs?: string[];
   notes?: string;
   testAfterSave?: boolean;
+}
+
+export interface SyncSaveInput {
+  syncConfig: Partial<FileSyncConfig>;
+  syncPassword?: string;
+  clearSyncPassword?: boolean;
+}
+
+export interface SyncSaveOutput {
+  ok: boolean;
+  code?: string;
+  syncConfig?: FileSyncConfig;
+  syncPasswordConfigured?: boolean;
+  syncPasswordMasked?: string;
+  message: string;
+}
+
+export interface SyncTestInput {
+  syncConfig?: Partial<FileSyncConfig>;
+  syncPassword?: string;
+}
+
+export interface SyncTestOutput {
+  ok: boolean;
+  connected?: boolean;
+  hasRsync?: boolean;
+  pathExists?: boolean;
+  remoteUser?: string;
+  diskFree?: string;
+  latencyMs?: number;
+  message: string;
+}
+
+export interface SyncRunInput {
+  syncConfig?: Partial<FileSyncConfig>;
+  dryRun?: boolean;
+  syncPassword?: string;
+}
+
+export interface SyncRunOutput {
+  ok: boolean;
+  dryRun?: boolean;
+  direction?: SyncDirection;
+  changedCount?: number;
+  changes?: string[];
+  elapsedMs?: number;
+  lastSyncAt?: string;
+  syncConfig?: FileSyncConfig;
+  message: string;
 }
 
 export interface SourcesConfigureOutput {
@@ -1214,6 +1279,18 @@ declare module 'orca' {
     'editor.notifyFocused': {
       input: EditorNotifyFocusedInput;
       output: EditorNotifyFocusedOutput;
+    };
+    'sync.save': {
+      input: SyncSaveInput;
+      output: SyncSaveOutput;
+    };
+    'sync.test': {
+      input: SyncTestInput | undefined;
+      output: SyncTestOutput;
+    };
+    'sync.run': {
+      input: SyncRunInput | undefined;
+      output: SyncRunOutput;
     };
   }
 

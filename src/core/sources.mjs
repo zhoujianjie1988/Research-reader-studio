@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { expandHomePath, getUserConfigDir } from './config.mjs';
+import { detectOuterObsidianRoot, discoverObsidianVaults, expandHomePath, getUserConfigDir } from './config.mjs';
 import { resolveSecret } from './secrets.mjs';
 
 export const SOURCE_CATEGORIES = ['source', 'engine'];
@@ -114,12 +114,13 @@ export function getDefaultSourcesRegistry() {
         builtin: true,
         triggerMode: 'always',
         priority: 10,
-        roleSummary: '检索本机 Obsidian Vault 已有笔记，建立真实双链并对照历史观点（完全本地私有）。',
-        setupHint: '跟随配置中的 Vault 根目录',
+        roleSummary: '本地只读知识库检索，默认指向 Obsidian 根目录，可在检索源中细化可读取子目录。',
+        setupHint: '本地只读检索（默认全库根目录）',
         envVar: '',
         endpoint: '',
         domains: [],
         localPath: '',
+        readOnlyDirs: [],
         notes: '',
       },
       {
@@ -281,7 +282,62 @@ function normalizeSourceRecord(raw, fallback = null) {
         ? [...base.domains]
         : [],
     localPath: String(raw.localPath !== undefined ? raw.localPath : base.localPath || '').trim(),
+    readOnlyDirs: Array.isArray(raw.readOnlyDirs)
+      ? Array.from(
+          new Set(
+            raw.readOnlyDirs
+              .map((d) => String(d || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').trim())
+              .filter(Boolean)
+          )
+        )
+      : Array.isArray(base.readOnlyDirs)
+        ? [...base.readOnlyDirs]
+        : [],
     notes: String(raw.notes !== undefined ? raw.notes : base.notes || '').trim(),
+  };
+}
+
+export function listLocalSourceDirs(rootPath) {
+  const absRoot = rootPath ? path.resolve(expandHomePath(rootPath)) : '';
+  if (!absRoot || !fs.existsSync(absRoot)) return [];
+  try {
+    if (!fs.statSync(absRoot).isDirectory()) return [];
+    const ignored = new Set(['.obsidian', '.trash', '.git', 'node_modules', '_archive', 'assets']);
+    return fs
+      .readdirSync(absRoot, { withFileTypes: true })
+      .filter((ent) => ent.isDirectory() && !ent.name.startsWith('.') && !ignored.has(ent.name))
+      .map((ent) => ent.name)
+      .sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  } catch {
+    return [];
+  }
+}
+
+export function resolveLocalVaultSourceScope(config, sourceItem = null) {
+  const configuredPath =
+    sourceItem && typeof sourceItem.localPath === 'string' && sourceItem.localPath.trim()
+      ? path.resolve(expandHomePath(sourceItem.localPath.trim()))
+      : '';
+  let rootPath = configuredPath;
+  if (!rootPath) {
+    rootPath = detectOuterObsidianRoot(config?.vaultRoot || '') || '';
+  }
+  if (!rootPath) {
+    const discovered = discoverObsidianVaults();
+    if (discovered[0]?.path) rootPath = path.resolve(discovered[0].path);
+  }
+  if (!rootPath && config?.vaultRoot) {
+    rootPath = path.resolve(expandHomePath(config.vaultRoot));
+  }
+  const readOnlyDirs = Array.isArray(sourceItem?.readOnlyDirs)
+    ? sourceItem.readOnlyDirs
+        .map((d) => String(d || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').trim())
+        .filter(Boolean)
+    : [];
+  return {
+    rootPath,
+    readOnlyDirs,
+    availableSubdirs: listLocalSourceDirs(rootPath),
   };
 }
 
@@ -441,15 +497,34 @@ export function computeSourceAvailability(source, config, env = process.env, { s
   }
 
   if (source.id === 'local_vault') {
-    const vaultRoot = config?.vaultRoot ? path.resolve(expandHomePath(config.vaultRoot)) : '';
+    const scope = resolveLocalVaultSourceScope(config, source);
+    const readRoot = scope.rootPath;
+    const subHint =
+      scope.readOnlyDirs.length > 0
+        ? `（仅只读 ${scope.readOnlyDirs.length} 个目录：${scope.readOnlyDirs.slice(0, 3).join(' / ')}${scope.readOnlyDirs.length > 3 ? '…' : ''}）`
+        : '（默认只读全库根目录，可按需细化）';
     try {
-      if (vaultRoot && fs.existsSync(vaultRoot) && fs.statSync(vaultRoot).isDirectory()) {
-        return { status: 'ready', statusLabel: '本地知识库', detail: vaultRoot, ...keyFields };
+      if (readRoot && fs.existsSync(readRoot) && fs.statSync(readRoot).isDirectory()) {
+        return {
+          status: 'ready',
+          statusLabel: '本地知识库',
+          detail: `${readRoot} ${subHint}`,
+          resolvedLocalPath: readRoot,
+          availableSubdirs: scope.availableSubdirs,
+          ...keyFields,
+        };
       }
     } catch {
       // fall through
     }
-    return { status: 'missing_path', statusLabel: '目录不存在', detail: vaultRoot || '未配置 Vault 路径', ...keyFields };
+    return {
+      status: 'missing_path',
+      statusLabel: '目录不存在',
+      detail: readRoot || '未配置本地只读知识库路径',
+      resolvedLocalPath: readRoot,
+      availableSubdirs: [],
+      ...keyFields,
+    };
   }
 
   if (source.kind === 'local_dir') {
@@ -553,6 +628,8 @@ export function listSourcesWithStatus(config, { sourcesPath, secretsPath, stage,
         status: avail.status,
         statusLabel: avail.statusLabel,
         statusDetail: avail.detail,
+        ...(avail.resolvedLocalPath !== undefined ? { resolvedLocalPath: avail.resolvedLocalPath } : {}),
+        ...(Array.isArray(avail.availableSubdirs) ? { availableSubdirs: avail.availableSubdirs } : {}),
         keyConfigured: avail.keyConfigured,
         keySource: avail.keySource,
         keyMasked: avail.keyMasked,
@@ -651,6 +728,24 @@ export function upsertSource(config, input = {}, { sourcesPath } = {}) {
     const nextEnvVar = input.envVar !== undefined ? validateEnvVarName(input.envVar) : existing.envVar;
     const nextNotes = input.notes !== undefined ? String(input.notes).trim() : existing.notes;
     const nextEndpoint = input.endpoint !== undefined ? String(input.endpoint).trim() : existing.endpoint;
+    const nextLocalPath =
+      existing.id === 'local_vault' && input.localPath !== undefined
+        ? String(input.localPath || '').trim()
+          ? path.resolve(expandHomePath(String(input.localPath).trim()))
+          : ''
+        : existing.localPath || '';
+    const nextReadOnlyDirs =
+      existing.id === 'local_vault' && Array.isArray(input.readOnlyDirs)
+        ? Array.from(
+            new Set(
+              input.readOnlyDirs
+                .map((d) => String(d || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').trim())
+                .filter(Boolean)
+            )
+          )
+        : Array.isArray(existing.readOnlyDirs)
+          ? [...existing.readOnlyDirs]
+          : [];
 
     registry.sources[existingIdx] = {
       ...existing,
@@ -659,6 +754,8 @@ export function upsertSource(config, input = {}, { sourcesPath } = {}) {
       envVar: nextEnvVar,
       notes: nextNotes,
       endpoint: nextEndpoint,
+      localPath: nextLocalPath,
+      readOnlyDirs: nextReadOnlyDirs,
     };
     const saved = saveSourcesRegistry(registry, { sourcesPath: registry.sourcesPath });
     const snapshot = listSourcesWithStatus(config, { sourcesPath: saved.sourcesPath });

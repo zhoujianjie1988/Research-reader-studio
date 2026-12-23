@@ -19,6 +19,7 @@ import {
   enqueueInboxItem,
   fetchUrlReadable,
   getArticleById,
+  getSyncPasswordStatus,
   getTemplate,
   ingestArticle,
   lintMarkdown,
@@ -35,7 +36,9 @@ import {
   readVaultFile,
   rejectTemplateProposal,
   resolveDefaultConfigPath,
+  resolveLocalVaultSourceScope,
   resolveValidActiveContext,
+  runFileSync,
   saveActiveEditorContext,
   scanLibrary,
   searchArxiv,
@@ -51,6 +54,7 @@ import {
   setRequireConfirmOnWrite,
   setTemplateStatus,
   testSourceConnectivity,
+  testSyncConnection,
   toggleWritableDir,
   updateResearchSettings,
   updateTemplate,
@@ -314,15 +318,19 @@ export const TOOLS = [
   },
   {
     name: 'research_manage_dirs',
-    description: 'List, create, change default directory, or manage Obsidian directory write/read-only permissions and write confirmation gate.',
+    description: 'List, create, change default directory, manage write confirmation gate, or inspect/test/run cloud file sync for the workspace.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'create', 'set_default', 'set_writable', 'set_confirm'] },
+        action: {
+          type: 'string',
+          enum: ['list', 'create', 'set_default', 'set_writable', 'set_confirm', 'sync_status', 'sync_test', 'sync_run'],
+        },
         dir: { type: 'string' },
         addToScanDirs: { type: 'boolean' },
         writable: { type: 'boolean' },
         enabled: { type: 'boolean' },
+        dryRun: { type: 'boolean' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -859,6 +867,23 @@ export function handleToolCall(name, args = {}, options = {}) {
           configPath,
         });
       }
+      if (args.action === 'sync_status') {
+        const pw = getSyncPasswordStatus(config.syncConfig);
+        return {
+          ok: true,
+          workspaceRoot: config.vaultRoot,
+          workspaceHost: config.workspaceHost,
+          syncConfig: config.syncConfig,
+          syncPasswordConfigured: pw.configured,
+          syncPasswordMasked: pw.masked,
+        };
+      }
+      if (args.action === 'sync_test') {
+        return testSyncConnection(config);
+      }
+      if (args.action === 'sync_run') {
+        return runFileSync(config, {}, { configPath, dryRun: Boolean(args.dryRun) });
+      }
       return { ok: false, code: 'INVALID_ACTION', message: `Unsupported action: ${args.action}` };
     }
     case 'research_browse_vault': {
@@ -882,12 +907,18 @@ export function handleToolCall(name, args = {}, options = {}) {
       return readVaultFile(config, args.relPath, {
         maxChars: args.maxChars,
       });
-    case 'research_search_vault':
+    case 'research_search_vault': {
+      const srcSnap = listSourcesWithStatus(config, { sourcesPath: options?.sourcesPath });
+      const localVaultSrc = srcSnap.sources.find((s) => s.id === 'local_vault');
+      const scope = localVaultSrc ? resolveLocalVaultSourceScope(config, localVaultSrc) : null;
       return searchVaultFiles(config, {
         query: args.query,
         dir: args.dir || '',
         limit: args.limit,
+        searchRoot: scope?.rootPath || '',
+        allowedDirs: scope?.readOnlyDirs?.length ? scope.readOnlyDirs : null,
       });
+    }
     case 'research_get_config': {
       const vaultExists = Boolean(
         config.vaultRoot && fs.existsSync(config.vaultRoot) && fs.statSync(config.vaultRoot).isDirectory()
@@ -897,6 +928,8 @@ export function handleToolCall(name, args = {}, options = {}) {
         ok: true,
         configPath,
         vaultRoot: config.vaultRoot,
+        workspaceHost: config.workspaceHost,
+        syncConfig: config.syncConfig,
         vaultExists,
         defaultDir: config.defaultDir,
         scanDirs: [...config.scanDirs],

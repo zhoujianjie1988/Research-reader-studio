@@ -1,8 +1,27 @@
 {
   "vaultRoot": "",
-  "defaultDir": "orca_文章解读",
-  "scanDirs": ["orca_文章解读"],
-  "writableDirs": ["orca_文章解读"],
+  "workspaceHost": {
+    "mode": "local",
+    "host": "127.0.0.1",
+    "port": 22,
+    "user": "",
+    "remotePath": ""
+  },
+  "syncConfig": {
+    "enabled": false,
+    "direction": "push",
+    "intervalMinutes": 0,
+    "remoteHost": "",
+    "remotePort": 22,
+    "remoteUser": "root",
+    "remotePath": "",
+    "authType": "password",
+    "secretKey": "SYNC_SSH_PASSWORD",
+    "deleteExtra": false
+  },
+  "defaultDir": "文章研读",
+  "scanDirs": ["文章研读"],
+  "writableDirs": ["文章研读"],
   "requireConfirmOnWrite": true,
   "draftsDir": "",
   "templatesDir": "",

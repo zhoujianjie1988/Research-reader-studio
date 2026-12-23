@@ -46,11 +46,13 @@ import {
   renderChatVisualHtml,
   renderMermaidDiagram,
   renderWorkbenchVisualHtml,
+  resolveLocalVaultSourceScope,
   resolveSectionHeadingByCode,
   resolveValidActiveContext,
   saveActiveEditorContext,
   setRequireConfirmOnWrite,
   toggleWritableDir,
+  validateSyncTarget,
   saveConfig,
   saveUserDirectEdit,
   saveVaultFileDirect,
@@ -1354,18 +1356,48 @@ describe('lint, templates, and inbox', () => {
     assert.equal(defEntry?.writable, true);
     assert.equal(workEntry?.writable, false);
 
-    // Mobile chat-visual workbench card includes permission summary & quick commands
+    // Mobile chat-visual workbench card includes Work Directory & File Sync controls
     const wbHtml = renderWorkbenchVisualHtml({
       vaultRoot,
       defaultDir: config.defaultDir,
-      dirsInfo,
-      writableDirs: dirsInfo.writableDirs,
+      workspaceHost: { mode: 'local', host: '127.0.0.1', port: 22, user: '', remotePath: '' },
+      syncConfig: {
+        enabled: true,
+        direction: 'push',
+        intervalMinutes: 60,
+        remoteHost: 'example.cloud',
+        remotePort: 2222,
+        remoteUser: 'root',
+        remotePath: '/root/autodl-tmp/orca',
+      },
       requireConfirmOnWrite: true,
     });
-    assert.ok(wbHtml.includes('🛡️ Obsidian 目录权限'));
-    assert.ok(wbHtml.includes('✎ 可写（需确认）'));
-    assert.ok(wbHtml.includes('🔒 只读'));
-    assert.ok(wbHtml.includes('data-cmd="设为可写 work"'));
-    assert.ok(wbHtml.includes(`data-cmd="设为只读 ${config.defaultDir}"`));
+    assert.ok(wbHtml.includes('🗂️ 工作目录与文件同步'));
+    assert.ok(wbHtml.includes('127.0.0.1'));
+    assert.ok(wbHtml.includes('data-cmd="立即同步"'));
+
+    // File sync validation blocks system roots & protected mount delete
+    assert.throws(
+      () => validateSyncTarget({ remoteHost: 'a.com', remotePort: 22, remoteUser: 'root', remotePath: '/etc' }),
+      /禁止/
+    );
+    assert.throws(
+      () =>
+        validateSyncTarget({
+          remoteHost: 'a.com',
+          remotePort: 22,
+          remoteUser: 'root',
+          remotePath: '/root/autodl-tmp',
+          deleteExtra: true,
+        }),
+      /专属子目录/
+    );
+
+    // local_vault read-only source scope & subdir discovery
+    const scope = resolveLocalVaultSourceScope(config, { localPath: vaultRoot, readOnlyDirs: ['work'] });
+    assert.equal(scope.rootPath, path.resolve(vaultRoot));
+    assert.deepEqual(scope.readOnlyDirs, ['work']);
+    assert.ok(scope.availableSubdirs.includes('work'));
+    assert.ok(scope.availableSubdirs.includes('行业调研'));
   });
 });
