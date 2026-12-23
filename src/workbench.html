@@ -935,6 +935,11 @@
         flex-wrap: wrap;
         flex-shrink: 0;
       }
+      .ingest-strip select {
+        flex: 1 1 120px;
+        min-width: 0;
+        max-width: 100%;
+      }
       .diff-card {
         margin: 8px 10px 0;
         border: 1px solid var(--accent-border);
@@ -1675,9 +1680,18 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
+        flex-wrap: wrap;
+        gap: 6px 8px;
         flex-shrink: 0;
         font-size: 12.5px;
+      }
+      .mobile-status-strip > span {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .mobile-status-strip button {
+        flex-shrink: 0;
+        max-width: 100%;
       }
       .mobile-status-strip.accent {
         background: var(--accent-soft);

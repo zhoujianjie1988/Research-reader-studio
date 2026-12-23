@@ -4168,21 +4168,36 @@ function renderCanvasView(root: HTMLElement): void {
     // Compact contextual status strip (only when draft or pending diff exists)
     if (!isVaultNote && art && (!art.ingested || art.isDraft)) {
       const strip = el('div', 'mobile-status-strip');
-      strip.appendChild(el('span', '', '草稿 · 未入库'));
-      const ingBtn = el('button', 'primary', '一键归档');
+      strip.appendChild(el('span', '', `📦 草稿 · 入库至：${snap.config.defaultDir}`));
+      const ingBtn = el('button', 'primary', '📥 入库');
       ingBtn.addEventListener('click', async () => {
-        const res = await orca.plugin.request('article.ingest', {
-          draftId: art.id,
-          targetDir: snap.config.defaultDir,
-        });
-        if (!res.ok) {
-          setBanner(res.code === 'DUPLICATE_SOURCE' ? 'warn' : 'err', res.message || '入库失败');
-          return;
+        const targetDir = snap.config.defaultDir;
+        let succeeded = false;
+        ingBtn.disabled = true;
+        ingBtn.textContent = '入库中…';
+        try {
+          const res = await orca.plugin.request('article.ingest', {
+            draftId: art.id,
+            targetDir,
+          });
+          if (!res?.ok) {
+            setBanner(res?.code === 'DUPLICATE_SOURCE' ? 'warn' : 'err', res?.message || '入库失败');
+            return;
+          }
+          succeeded = true;
+          const finalDir = res.article?.storageDir || targetDir;
+          if (res.article?.id) state.activeArticleId = res.article.id;
+          await loadSnapshot({ silent: true });
+          await refreshActiveArticle();
+          setBanner('ok', `✓ 已入库至「${finalDir}」（原草稿已清理）`);
+        } catch (err) {
+          setBanner('err', `入库失败：${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+          if (!succeeded) {
+            ingBtn.disabled = false;
+            ingBtn.textContent = '📥 入库';
+          }
         }
-        if (res.article?.id) state.activeArticleId = res.article.id;
-        await loadSnapshot({ silent: true });
-        await refreshActiveArticle();
-        setBanner('ok', `已归档至「${snap.config.defaultDir}」`);
       });
       strip.appendChild(ingBtn);
       root.appendChild(strip);
@@ -4232,11 +4247,11 @@ function renderCanvasView(root: HTMLElement): void {
     });
     topRow.appendChild(backBtn);
     const modeRow = el('div', 'row nowrap');
-    const copyRichBtn = el('button', 'btn-subtle', '复制富文本');
-    copyRichBtn.title = '复制为 HTML 富文本，可直接粘贴至飞书/公众号/Word';
+    const copyRichBtn = el('button', 'btn-subtle', '带格式复制');
+    copyRichBtn.title = '带格式复制（可直接粘贴至飞书 / 公众号 / Word）';
     copyRichBtn.addEventListener('click', async () => {
       const res = await copyMarkdownAsRichText(state.activeBody, root.querySelector('.canvas-scroll') as HTMLElement | null);
-      setBanner(res.ok ? 'ok' : 'err', res.ok ? (res.mode === 'rich' ? '已复制富文本 HTML（含排版与样式）' : '已复制 Markdown 纯文本') : '复制失败');
+      setBanner(res.ok ? 'ok' : 'err', res.ok ? (res.mode === 'rich' ? '已带格式复制（含排版与样式）' : '已复制 Markdown 纯文本') : '复制失败');
     });
     const expBtn = el('button', 'btn-subtle', state.expandedReaderOpen ? '收起放大' : '放大');
     expBtn.title = '宽幅沉浸弹出阅读（Esc 收起）';
@@ -4353,7 +4368,13 @@ function renderCanvasView(root: HTMLElement): void {
       actRow.appendChild(adoptBtn);
     } else {
       const mArt = art!;
-      pills.appendChild(el('span', `pill ${mArt.ingested ? 'ok' : 'warn'}`, mArt.ingested ? `已入库 · ${mArt.storageDir}` : '草稿'));
+      pills.appendChild(
+        el(
+          'span',
+          `pill ${mArt.ingested ? 'ok' : 'warn'}`,
+          mArt.ingested ? (mArt.storageDir ? `✓ 已入库 · ${mArt.storageDir}` : '✓ 已入库') : '📦 草稿'
+        )
+      );
       const readBtn = el('button', `pill pill-btn action-pill ${mArt.readStatus === 'read' ? 'is-done' : ''}`, mArt.readStatus === 'read' ? '✓ 已读' : '○ 标为已读');
       readBtn.addEventListener('click', async () => {
         const next: ReadStatus = mArt.readStatus === 'read' ? 'unread' : 'read';
@@ -4492,7 +4513,7 @@ function renderCanvasView(root: HTMLElement): void {
   // Draft ingest strip (Desktop only; Mobile uses compact top strip)
   if (!state.isMobile && !isVaultNote && art && (!art.ingested || art.isDraft)) {
     const strip = el('div', 'ingest-strip');
-    strip.appendChild(el('span', 'muted', '归档到：'));
+    strip.appendChild(el('span', 'muted', '入库至：'));
     const sel = el('select', 'grow');
     const dirs = Array.from(new Set([snap.config.defaultDir, ...snap.dirs.map((d) => d.relDir)]));
     for (const d of dirs) {
@@ -4501,20 +4522,37 @@ function renderCanvasView(root: HTMLElement): void {
       if (d === snap.config.defaultDir) o.selected = true;
       sel.appendChild(o);
     }
-    const ingBtn = el('button', 'primary', '一键归档入库');
+    const ingBtn = el('button', 'primary', '📥 入库');
     ingBtn.addEventListener('click', async () => {
-      const res = await orca.plugin.request('article.ingest', {
-        draftId: art.id,
-        targetDir: sel.value || snap.config.defaultDir,
-      });
-      if (!res.ok) {
-        setBanner(res.code === 'DUPLICATE_SOURCE' ? 'warn' : 'err', res.message || '入库失败');
-        return;
+      const targetDir = sel.value || snap.config.defaultDir;
+      let succeeded = false;
+      sel.disabled = true;
+      ingBtn.disabled = true;
+      ingBtn.textContent = '入库中…';
+      try {
+        const res = await orca.plugin.request('article.ingest', {
+          draftId: art.id,
+          targetDir,
+        });
+        if (!res?.ok) {
+          setBanner(res?.code === 'DUPLICATE_SOURCE' ? 'warn' : 'err', res?.message || '入库失败');
+          return;
+        }
+        succeeded = true;
+        const finalDir = res.article?.storageDir || targetDir;
+        if (res.article?.id) state.activeArticleId = res.article.id;
+        await loadSnapshot({ silent: true });
+        await refreshActiveArticle();
+        setBanner('ok', `✓ 已入库至「${finalDir}」（原草稿已清理）`);
+      } catch (err) {
+        setBanner('err', `入库失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        if (!succeeded) {
+          sel.disabled = false;
+          ingBtn.disabled = false;
+          ingBtn.textContent = '📥 入库';
+        }
       }
-      if (res.article?.id) state.activeArticleId = res.article.id;
-      await loadSnapshot({ silent: true });
-      await refreshActiveArticle();
-      setBanner('ok', `已归档至「${sel.value}」，草稿箱已同步清空`);
     });
     strip.appendChild(sel);
     strip.appendChild(ingBtn);
@@ -5200,11 +5238,11 @@ function renderCanvasView(root: HTMLElement): void {
       sheet.appendChild(srcBtn);
 
       const copyBtn = el('button', 'sheet-action-btn');
-      copyBtn.appendChild(el('span', '', '◈ 复制为富文本'));
+      copyBtn.appendChild(el('span', '', '◈ 带格式复制'));
       copyBtn.addEventListener('click', async () => {
         state.mobileActionsSheetOpen = false;
         const res = await copyMarkdownAsRichText(state.activeBody, root.querySelector('.canvas-scroll') as HTMLElement | null);
-        setBanner(res.ok ? 'ok' : 'err', res.ok ? (res.mode === 'rich' ? '已复制富文本 HTML' : '已复制纯文本') : '复制失败');
+        setBanner(res.ok ? 'ok' : 'err', res.ok ? (res.mode === 'rich' ? '已带格式复制（含排版与样式）' : '已复制 Markdown 纯文本') : '复制失败');
       });
       sheet.appendChild(copyBtn);
 

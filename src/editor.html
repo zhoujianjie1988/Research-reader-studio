@@ -247,7 +247,35 @@
       .rr-ingest-group {
         display: inline-flex;
         align-items: center;
-        gap: 4px;
+        gap: 5px;
+        padding: 1px 4px 1px 8px;
+        border-radius: 7px;
+        border: 1px solid var(--rr-border);
+        background: var(--rr-bg);
+      }
+      .rr-ingest-label {
+        font-size: 11.5px;
+        color: var(--rr-muted);
+        white-space: nowrap;
+        user-select: none;
+      }
+      .rr-ingest-group .rr-dir-select {
+        border-color: transparent;
+        background: var(--rr-surface-2);
+        padding: 2px 6px;
+      }
+      .rr-ingest-group .rr-dir-select:focus-visible {
+        border-color: var(--rr-accent);
+      }
+      button.rr-open-obsidian {
+        color: var(--rr-accent);
+        border-color: var(--rr-accent-border);
+        background: var(--rr-accent-soft);
+        font-weight: 500;
+      }
+      button.rr-open-obsidian:hover:not(:disabled) {
+        border-color: var(--rr-accent);
+        background: var(--rr-surface-hover);
       }
 
       /* More dropdown menu */
@@ -293,6 +321,31 @@
         border: 1px solid var(--rr-border);
         background: var(--rr-surface);
         flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .rr-banner-text {
+        flex: 1;
+        min-width: 0;
+        word-break: break-word;
+      }
+      .rr-banner-close {
+        flex-shrink: 0;
+        border: none;
+        background: transparent;
+        color: inherit;
+        opacity: 0.72;
+        padding: 0 5px;
+        font-size: 14px;
+        line-height: 1.2;
+        border-radius: 4px;
+      }
+      .rr-banner-close:hover:not(:disabled) {
+        opacity: 1;
+        background: rgba(128, 128, 128, 0.16);
+        border-color: transparent;
       }
       .rr-banner-success { border-color: rgba(74, 222, 128, 0.45); color: var(--rr-ok); background: var(--rr-ok-soft); }
       .rr-banner-warning { border-color: rgba(251, 191, 36, 0.45); color: var(--rr-warn); background: var(--rr-warn-soft); }
@@ -616,7 +669,83 @@
       html.light .hljs-string, html.light .hljs-attr { color: #15803d; }
       html.light .hljs-number { color: #b45309; }
       html.light .hljs-title, html.light .hljs-function, html.light .hljs-type { color: #1d4ed8; }
+      @media (max-width: 720px) {
+        .rr-toolbar {
+          flex-wrap: wrap;
+          row-gap: 6px;
+          padding: 6px 10px;
+        }
+        .rr-left-pills {
+          flex: 1 1 100%;
+          flex-wrap: wrap;
+          overflow-x: visible;
+        }
+        .rr-right-actions {
+          flex: 1 1 100%;
+          flex-wrap: wrap;
+          justify-content: flex-start;
+          min-width: 0;
+          max-width: 100%;
+        }
+        #rr-hf-actions {
+          flex: 1 1 auto;
+          flex-wrap: wrap;
+          min-width: 0;
+        }
+        .rr-ingest-group {
+          flex-wrap: wrap;
+          max-width: 100%;
+          padding: 3px 6px;
+        }
+        .rr-dir-select {
+          flex: 1 1 112px;
+          min-width: 0;
+          max-width: 100%;
+        }
+        .rr-segmented,
+        button.rr-open-obsidian {
+          max-width: 100%;
+        }
+        .rr-banner {
+          margin: 6px 10px 0;
+          align-items: flex-start;
+        }
+        .rr-strip {
+          margin: 6px 10px 0;
+          padding: 8px 10px;
+        }
+        .rr-scroll-wrap {
+          padding: 14px 14px 80px;
+        }
+      }
+      @media (max-width: 480px) {
+        .rr-ingest-group {
+          width: 100%;
+        }
+        .rr-ingest-group .rr-dir-select {
+          flex: 1 1 120px;
+        }
+        .rr-badge {
+          max-width: 100%;
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
+        .rr-more-menu {
+          max-width: calc(100vw - 20px);
+        }
+      }
       @media (hover: none), (pointer: coarse) {
+        .rr-toolbar button,
+        .rr-toolbar select {
+          min-height: 34px;
+        }
+        .rr-ingest-group .rr-dir-select {
+          font-size: 14px;
+        }
+        .rr-banner-close {
+          min-width: 30px;
+          min-height: 30px;
+        }
         .rr-popover { left: 10px !important; right: 10px !important; top: auto !important; bottom: 12px !important; width: auto; }
         .rr-block-tools { opacity: 1; pointer-events: auto; position: static; justify-content: flex-end; margin-bottom: 4px; }
       }
@@ -628,10 +757,10 @@
       <div id="rr-right-actions" class="rr-right-actions">
         <div id="rr-hf-actions" class="rr-right-actions"></div>
         <div class="rr-segmented" role="tablist" aria-label="视图模式">
-          <button id="rr-mode-review" type="button" role="tab" aria-selected="true" class="active" title="富文本渲染与交互编辑：纯净排版阅读，悬停或双击段落即可就地修改，划选文字唤出 AI 微调">📖 研读</button>
-          <button id="rr-mode-source" type="button" role="tab" aria-selected="false" title="源码模式：查看与直接编辑原始 Markdown 与 YAML Frontmatter">&lt;/&gt;</button>
+          <button id="rr-mode-review" type="button" role="tab" aria-selected="true" class="active" title="阅读与编辑模式：按排版阅读，双击段落直接改字，划选文字可让 AI 微调">📖 研读</button>
+          <button id="rr-mode-source" type="button" role="tab" aria-selected="false" title="Markdown 原文：查看与编辑原始文本及顶部属性">&lt;/&gt;</button>
         </div>
-        <button id="rr-btn-copy-rich" type="button" class="rr-icon-btn" title="复制富文本 HTML（可直接粘贴到飞书 / Notion / 文档）">📋</button>
+        <button id="rr-btn-copy-rich" type="button" class="rr-icon-btn" title="带格式复制（粘贴到飞书 / Notion / Word 保留排版）">📋</button>
         <div class="rr-more-wrap">
           <button id="rr-btn-more" type="button" class="rr-icon-btn" title="更多操作" aria-haspopup="menu" aria-expanded="false">⋯</button>
           <div id="rr-more-menu" class="rr-more-menu" role="menu" hidden></div>

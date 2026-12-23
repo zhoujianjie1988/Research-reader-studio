@@ -5,6 +5,7 @@
   "name": "Research Reader Studio",
   "version": "1.2.0",
   "description": "本地优先的白盒深度研究与工作目录同步工作台：工作目录树状视图（支持本机 127.0.0.1 与云端）、增量文件同步（推送/拉取/双向）、检索源本地只读路径细化、双级人工确认安全门控与桌面/手机双端闭环。",
+  "icon": "assets/icon.png",
   "license": "MIT",
   "repository": "https://github.com/zhoujianjie1988/Research-reader-studio",
   "engines": {
@@ -36,6 +37,7 @@
       {
         "id": "review-editor",
         "title": "研读审阅",
+        "icon": "assets/icon.png",
         "extensions": [".md"],
         "entry": "src/editor.html",
         "priority": "option",

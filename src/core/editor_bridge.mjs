@@ -70,12 +70,65 @@ export function isBridgeFile(bridgeRoot, filePath) {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel) && target.toLowerCase().endsWith('.md');
 }
 
+function ensureGitExcludeSafe(bridgeRoot, pattern = `${BRIDGE_DIR_NAME}/`) {
+  if (!bridgeRoot) return { ok: false, reason: 'empty_root' };
+  const absRoot = path.resolve(bridgeRoot);
+  const dotGit = path.join(absRoot, '.git');
+  if (!fs.existsSync(dotGit)) return { ok: false, reason: 'no_git' };
+
+  let gitDir = '';
+  try {
+    const stat = fs.statSync(dotGit);
+    if (stat.isDirectory()) {
+      gitDir = dotGit;
+    } else {
+      const content = fs.readFileSync(dotGit, 'utf8');
+      const m = /^gitdir:\s*(.+)$/m.exec(content);
+      if (!m) return { ok: false, reason: 'invalid_gitfile' };
+      gitDir = path.resolve(absRoot, m[1].trim());
+    }
+  } catch {
+    return { ok: false, reason: 'git_stat_failed' };
+  }
+
+  let excludeBase = gitDir;
+  const commonDirFile = path.join(gitDir, 'commondir');
+  if (fs.existsSync(commonDirFile)) {
+    try {
+      const commonRel = fs.readFileSync(commonDirFile, 'utf8').trim();
+      if (commonRel) excludeBase = path.resolve(gitDir, commonRel);
+    } catch {
+      // fall back to gitDir
+    }
+  }
+
+  try {
+    const excludePath = path.join(excludeBase, 'info', 'exclude');
+    const normPattern = String(pattern).trim();
+    const barePattern = normPattern.replace(/\/$/, '');
+    let existing = '';
+    if (fs.existsSync(excludePath)) {
+      existing = fs.readFileSync(excludePath, 'utf8');
+      const lines = existing.split(/\r?\n/).map((l) => l.trim());
+      if (lines.includes(normPattern) || lines.includes(barePattern)) {
+        return { ok: true, added: false, excludePath };
+      }
+    }
+    const sep = existing && !existing.endsWith('\n') ? '\n' : '';
+    atomicWriteFile(excludePath, `${existing}${sep}${normPattern}\n`);
+    return { ok: true, added: true, excludePath };
+  } catch {
+    return { ok: false, reason: 'write_failed' };
+  }
+}
+
 export function ensureBridgeFile({ bridgeRoot, sourcePath, kind, meta = {} }) {
   const absRoot = path.resolve(bridgeRoot);
   const absSource = path.resolve(sourcePath);
   if (!fs.existsSync(absSource)) {
     throw Object.assign(new Error(`Source file not found: ${absSource}`), { code: 'ENOENT' });
   }
+  ensureGitExcludeSafe(absRoot, `${BRIDGE_DIR_NAME}/`);
   const bridgeDir = getBridgeDir(absRoot);
   fs.mkdirSync(bridgeDir, { recursive: true });
 

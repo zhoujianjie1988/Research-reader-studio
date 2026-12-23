@@ -73,15 +73,39 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function setBanner(kind: 'info' | 'success' | 'warning' | 'error', text: string, ttl = 5000): void {
+function setBanner(
+  kind: 'info' | 'success' | 'warning' | 'error',
+  text: string,
+  ttl = 5000,
+  opts?: { dismissible?: boolean }
+): void {
   const bar = document.getElementById('rr-banner');
   if (!bar) return;
   bar.className = `rr-banner rr-banner-${kind}`;
-  bar.textContent = text;
+  bar.replaceChildren();
+  bar.appendChild(el('span', 'rr-banner-text', text));
+  if (opts?.dismissible !== false) {
+    const closeBtn = el('button', 'rr-banner-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.title = '关闭提示';
+    closeBtn.setAttribute('aria-label', '关闭提示');
+    closeBtn.addEventListener('click', () => {
+      if (statusTimer) {
+        clearTimeout(statusTimer);
+        statusTimer = null;
+      }
+      bar.hidden = true;
+    });
+    bar.appendChild(closeBtn);
+  }
   bar.hidden = false;
-  if (statusTimer) clearTimeout(statusTimer);
+  if (statusTimer) {
+    clearTimeout(statusTimer);
+    statusTimer = null;
+  }
   if (ttl > 0) {
     statusTimer = setTimeout(() => {
+      statusTimer = null;
       bar.hidden = true;
     }, ttl);
   }
@@ -392,7 +416,7 @@ function renderDiffProposal(host: HTMLElement, meta: DocMeta): void {
   host.appendChild(card);
 }
 
-function updateToolbar(meta: DocMeta): void {
+function updateToolbar(meta: DocMeta, overrides?: { ingested?: boolean; storageDir?: string }): void {
   const kind = getEffectiveKind(meta);
   const left = document.getElementById('rr-left-pills');
   const hf = document.getElementById('rr-hf-actions');
@@ -417,16 +441,21 @@ function updateToolbar(meta: DocMeta): void {
 
   if (kind === 'article' && meta.id) {
     const art = liveCtx?.article;
-    const ingested = art ? art.ingested : meta.ingested;
+    const ingested = overrides?.ingested ?? (art ? art.ingested : meta.ingested);
+    const storageDir = overrides?.storageDir ?? (art?.storageDir || '');
     const readStatus = art ? art.readStatus : meta.readStatus;
     const reviewStatus = art ? art.reviewStatus : meta.reviewStatus;
 
     const ingPill = el(
       'span',
       `rr-badge ${ingested ? 'rr-badge-ok' : 'rr-badge-draft'}`,
-      ingested ? '✓ 已入库' : '📦 草稿'
+      ingested ? (storageDir ? `✓ 已入库 · ${storageDir}` : '✓ 已入库') : '📦 草稿'
     );
-    ingPill.title = ingested ? '已正式归档入库到 Obsidian Vault' : '当前位于草稿箱，确认后点击右侧「入库」归档';
+    ingPill.title = ingested
+      ? storageDir
+        ? `已正式归档入库到 Obsidian 目录「${storageDir}」`
+        : '已正式归档入库到 Obsidian Vault'
+      : '当前位于草稿箱，确认后点击右侧「入库」归档';
     left.appendChild(ingPill);
 
     const readBtn = el(
@@ -465,9 +494,10 @@ function updateToolbar(meta: DocMeta): void {
       left.appendChild(tBadge);
     }
 
-    // High-frequency action for drafts: target dir + 入库
+    // High-frequency action: drafts show [入库至：dir ▾][📥 入库]; ingested articles show [在 Obsidian 中打开]
     if (!ingested) {
       const ig = el('span', 'rr-ingest-group');
+      const igLabel = el('span', 'rr-ingest-label', '入库至：');
       const sel = document.createElement('select');
       sel.className = 'rr-dir-select';
       sel.title = '选择归档目标 Obsidian 目录';
@@ -481,16 +511,86 @@ function updateToolbar(meta: DocMeta): void {
         sel.appendChild(opt);
       }
       const btnIngest = el('button', 'rr-primary', '📥 入库');
+      btnIngest.type = 'button';
       btnIngest.title = '归档入库到所选 Obsidian 目录并自动清理同信源草稿';
       btnIngest.addEventListener('click', async () => {
         const targetDir = sel.value || defDir;
-        const res = await orca.plugin.request('article.ingest', { draftId: meta.id, targetDir });
-        setBanner(res.ok ? 'success' : 'warning', res.ok ? `已归档入库到「${targetDir}」` : res.message || '入库失败');
-        await refreshLiveContext();
+        let succeeded = false;
+        sel.disabled = true;
+        btnIngest.disabled = true;
+        btnIngest.textContent = '入库中…';
+        try {
+          const res = await orca.plugin.request('article.ingest', { draftId: meta.id, targetDir });
+          if (res?.ok) {
+            succeeded = true;
+            const finalDir = res.article?.storageDir || targetDir;
+            const finalId = res.article?.id || meta.id;
+            if (liveCtx) {
+              liveCtx = {
+                ...liveCtx,
+                article: res.article
+                  ? res.article
+                  : liveCtx.article
+                    ? { ...liveCtx.article, ingested: true, isDraft: false, storageDir: finalDir }
+                    : liveCtx.article,
+              };
+            }
+            updateToolbar({ ...meta, ingested: true }, { ingested: true, storageDir: finalDir });
+            setBanner('success', `✓ 已入库至「${finalDir}」（原草稿已清理）`, 12000, { dismissible: true });
+            try {
+              await orca.plugin.request('editor.openTarget', { kind: 'article', id: finalId });
+            } catch {
+              // keep success state even if switching center editor tab fails
+            }
+            try {
+              await refreshLiveContext();
+            } catch {
+              // keep optimistic ingested toolbar state and banner intact
+            }
+          } else {
+            const tone = res?.code === 'DUPLICATE_SOURCE' ? 'warning' : 'error';
+            setBanner(tone, res?.message || '入库失败', 10000, { dismissible: true });
+          }
+        } catch (err) {
+          setBanner(
+            'error',
+            `入库失败：${err instanceof Error ? err.message : String(err)}`,
+            10000,
+            { dismissible: true }
+          );
+        } finally {
+          if (!succeeded) {
+            sel.disabled = false;
+            btnIngest.disabled = false;
+            btnIngest.textContent = '📥 入库';
+          }
+        }
       });
+      ig.appendChild(igLabel);
       ig.appendChild(sel);
       ig.appendChild(btnIngest);
       hf.appendChild(ig);
+    } else {
+      const btnOpenObsidian = el('button', 'rr-open-obsidian', '在 Obsidian 中打开');
+      btnOpenObsidian.type = 'button';
+      btnOpenObsidian.title = storageDir
+        ? `在 Obsidian 中打开「${storageDir}」内的正式笔记`
+        : '在 Obsidian 中打开这篇已入库笔记';
+      btnOpenObsidian.addEventListener('click', async () => {
+        btnOpenObsidian.disabled = true;
+        try {
+          const res = await orca.plugin.request('article.openInObsidian', { id: meta.id });
+          setBanner(
+            res?.ok ? 'success' : 'error',
+            res?.message || (res?.ok ? '已在 Obsidian 中打开' : '打开 Obsidian 失败')
+          );
+        } catch (err) {
+          setBanner('error', `打开 Obsidian 失败：${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+          btnOpenObsidian.disabled = false;
+        }
+      });
+      hf.appendChild(btnOpenObsidian);
     }
 
     addMenuBtn('✓ 校验格式', '检查 Frontmatter、公式、表格、双链与 Mermaid 合规性', () => {
@@ -1115,7 +1215,11 @@ async function bootstrap(): Promise<void> {
     const res = await copyMarkdownAsRichText(body, container);
     setBanner(
       res.ok ? 'success' : 'error',
-      res.mode === 'rich' ? '已复制富文本（可直接粘贴至飞书/Notion/文档）' : res.ok ? '已复制 Markdown 文本' : '复制失败'
+      res.mode === 'rich'
+        ? '已带格式复制（可直接粘贴至飞书 / Notion / Word）'
+        : res.ok
+          ? '已复制 Markdown 纯文本'
+          : '复制失败'
     );
   });
 

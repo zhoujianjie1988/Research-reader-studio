@@ -1248,6 +1248,10 @@ describe('lint, templates, and inbox', () => {
     assert.ok(savedHtml.includes('data-cmd="改 §2.1："'));
     assert.ok(savedHtml.includes('data-cmd="已审入库"'));
     assert.ok(savedHtml.includes('data-cmd="工作台"'));
+    assert.ok(savedHtml.includes(`入库至：${config.defaultDir}`));
+    assert.ok(savedHtml.includes('@media (max-width: 430px)'));
+    assert.ok(savedHtml.includes('border-radius: 999px'));
+    assert.equal(savedHtml.includes('富文本'), false);
     assert.equal(savedHtml.includes('内部注释应隐藏'), false);
     assert.equal(savedHtml.includes('100vh'), false);
 
@@ -1263,9 +1267,11 @@ describe('lint, templates, and inbox', () => {
     assert.ok(wb.byteLength < 512_000);
     const wbHtml = fs.readFileSync(wb.filePath, 'utf8');
     assert.ok(wbHtml.includes('移动端研读测试'));
+    assert.ok(wbHtml.includes(`入库至：${config.defaultDir}`));
     assert.ok(wbHtml.includes('data-cmd="看 1"'));
     assert.ok(wbHtml.includes('data-cmd="已审入库 1"'));
     assert.ok(wbHtml.includes('待确认修改 1'));
+    assert.equal(wbHtml.includes('富文本'), false);
     assert.equal(wbHtml.includes('100vh'), false);
 
     // 7. resolveValidActiveContext refreshes live fields, tracks ingest, and auto-clears stale/deleted/archived
@@ -1289,6 +1295,11 @@ describe('lint, templates, and inbox', () => {
 
     const ingRes = ingestArticle(config, { draftId: draft.id, configPath });
     assert.equal(ingRes.ok, true);
+    const ingestedVisual = await writeChatVisualFile(config, { id: draft.id, scratchDir });
+    assert.equal(ingestedVisual.ok, true);
+    const ingestedHtml = fs.readFileSync(ingestedVisual.filePath, 'utf8');
+    assert.ok(ingestedHtml.includes(`✓ 已入库 · ${config.defaultDir}`));
+    assert.equal(ingestedHtml.includes('富文本'), false);
     const refreshedIngCtx = resolveValidActiveContext(config, ctxOpts);
     assert.equal(refreshedIngCtx.staleCleared, false);
     assert.equal(refreshedIngCtx.activeContext?.ingested, true);

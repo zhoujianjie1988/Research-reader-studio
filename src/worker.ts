@@ -118,7 +118,26 @@ let dirWatchers: fs.FSWatcher[] = [];
 let watchedDirsKey = '';
 let watchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedBridgeRoot = '';
+const trackedBridgeRoots = new Set<string>();
 let recentOpenedTargets: RecentOpenedTarget[] = [];
+
+function recordBridgeRoot(root: string): string {
+  if (!root) return '';
+  const absRoot = path.resolve(root);
+  cachedBridgeRoot = absRoot;
+  trackedBridgeRoots.add(absRoot);
+  return absRoot;
+}
+
+function getTrackedBridgeRoots(config: ResearchConfig): string[] {
+  const roots = new Set<string>();
+  for (const r of trackedBridgeRoots) {
+    if (r && fs.existsSync(r)) roots.add(r);
+  }
+  const fb = resolveBridgeRootFallback(config);
+  if (fb && fs.existsSync(fb)) roots.add(path.resolve(fb));
+  return Array.from(roots);
+}
 
 function sha256Text(text: string): string {
   return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
@@ -176,43 +195,63 @@ async function pickBridgeWorkspaceRoot(
     const localOnly = workspaces.filter((ws) => ws.hostId === 'local' || ws.hostId === null);
     const pool = localOnly.length > 0 ? localOnly : workspaces;
 
-    // 1. Prefer local workspace containing draftsDir (typically the Research project)
-    if (config.draftsDir) {
-      const draftsHolder = pool.find((ws) => isPathInsideDir(config.draftsDir, ws.path));
-      if (draftsHolder?.path) {
-        cachedBridgeRoot = draftsHolder.path;
-        return draftsHolder.path;
+    // 1. Highest priority: stay in the currently focused workspace (e.g. Bot folder workspace or active worktree)
+    let focusedId = '';
+    try {
+      const ctx = await orca.host.call('workspace.readContext');
+      if (ctx?.workspaceId) focusedId = ctx.workspaceId;
+    } catch (err) {
+      orca.log(`workspace.readContext skipped: ${errorMessage(err)}`);
+    }
+    if (focusedId) {
+      const focused =
+        pool.find((ws) => ws.id === focusedId && ws.path) ||
+        workspaces.find((ws) => ws.id === focusedId && ws.path);
+      if (focused?.path) {
+        return recordBridgeRoot(focused.path);
       }
     }
-    // 2. Else prefer a git worktree workspace (avoid spawning inside an obsidian subdir)
+
+    // 2. Prefer local workspace containing draftsDir (typically the Research project)
+    if (config.draftsDir) {
+      const draftsHolder = pool.find((ws) => ws.path && isPathInsideDir(config.draftsDir, ws.path));
+      if (draftsHolder?.path) {
+        return recordBridgeRoot(draftsHolder.path);
+      }
+    }
+    // 3. Else prefer a git worktree workspace (avoid spawning inside an obsidian subdir)
     const vaultRoot = config.vaultRoot || '';
     const nonVaultWorktree = pool.find(
-      (ws) => ws.kind === 'worktree' && (!vaultRoot || !isPathInsideDir(ws.path, vaultRoot))
+      (ws) => ws.kind === 'worktree' && ws.path && (!vaultRoot || !isPathInsideDir(ws.path, vaultRoot))
     );
     if (nonVaultWorktree?.path) {
-      cachedBridgeRoot = nonVaultWorktree.path;
-      return nonVaultWorktree.path;
+      return recordBridgeRoot(nonVaultWorktree.path);
     }
-    const anyWorktree = pool.find((ws) => ws.kind === 'worktree');
+    const anyWorktree = pool.find((ws) => ws.kind === 'worktree' && ws.path);
     if (anyWorktree?.path) {
-      cachedBridgeRoot = anyWorktree.path;
-      return anyWorktree.path;
+      return recordBridgeRoot(anyWorktree.path);
+    }
+    // 4. Else fall back to the first local folder workspace with a valid path
+    const firstFolder = pool.find((ws) => ws.path);
+    if (firstFolder?.path) {
+      return recordBridgeRoot(firstFolder.path);
     }
   } catch (err) {
     orca.log(`pickBridgeWorkspaceRoot fallback: ${errorMessage(err)}`);
   }
   const fb = resolveBridgeRootFallback(config);
-  if (fb) cachedBridgeRoot = fb;
+  if (fb) return recordBridgeRoot(fb);
   return fb;
 }
 
 function syncBridgeSourceSafe(config: ResearchConfig, sourcePath: string): void {
-  const bridgeRoot = resolveBridgeRootFallback(config);
-  if (!bridgeRoot || !sourcePath) return;
-  try {
-    syncSourceToBridge({ bridgeRoot, sourcePath });
-  } catch {
-    // ignore bridge sync errors
+  if (!sourcePath) return;
+  for (const bridgeRoot of getTrackedBridgeRoots(config)) {
+    try {
+      syncSourceToBridge({ bridgeRoot, sourcePath });
+    } catch {
+      // ignore bridge sync errors
+    }
   }
 }
 
@@ -304,6 +343,7 @@ async function openTargetInCenterEditor(
       });
       openPath = created.bridgePath;
       bridged = true;
+      recordBridgeRoot(bridgeRoot);
       refreshDirWatchers(orca, config);
     } catch (err) {
       orca.log(`ensureBridgeFile failed, falling back to sourcePath: ${errorMessage(err)}`);
@@ -774,16 +814,21 @@ function refreshDirWatchers(orca: OrcaWorkerApi, config: ResearchConfig): void {
       return false;
     }
   });
-  const bridgeRoot = resolveBridgeRootFallback(config);
-  const bridgeDir = bridgeRoot ? getBridgeDir(bridgeRoot) : '';
-  const watchBridgeDir =
-    Boolean(bridgeDir) && fs.existsSync(bridgeDir) && fs.statSync(bridgeDir).isDirectory();
+  const bridgeTargets = getTrackedBridgeRoots(config)
+    .map((root) => ({ root, bridgeDir: getBridgeDir(root) }))
+    .filter(({ bridgeDir }) => {
+      try {
+        return Boolean(bridgeDir) && fs.existsSync(bridgeDir) && fs.statSync(bridgeDir).isDirectory();
+      } catch {
+        return false;
+      }
+    });
   const sourcesDir = path.dirname(getUserSourcesPath(config));
   const watchSourcesDir =
     Boolean(sourcesDir) && fs.existsSync(sourcesDir) && fs.statSync(sourcesDir).isDirectory();
   const nextKey = [
     ...recursiveTargets.sort(),
-    watchBridgeDir ? `bridge:${bridgeDir}` : '',
+    ...bridgeTargets.map((t) => `bridge:${t.bridgeDir}`).sort(),
     watchSourcesDir ? `cfg:${sourcesDir}` : '',
   ].join('|');
   if (nextKey === watchedDirsKey) return;
@@ -831,7 +876,7 @@ function refreshDirWatchers(orca: OrcaWorkerApi, config: ResearchConfig): void {
     }
   }
 
-  if (watchBridgeDir && bridgeRoot) {
+  for (const { root: bridgeRoot, bridgeDir } of bridgeTargets) {
     try {
       const watcher = fs.watch(bridgeDir, { recursive: false }, (_event, filename) => {
         if (typeof filename !== 'string' || !filename.endsWith('.md')) return;
@@ -1348,9 +1393,57 @@ async function notifySafe(orca: OrcaWorkerApi, title: string, body: string): Pro
   }
 }
 
+export function toPlainJson<T>(value: T): T {
+  const sanitize = (input: unknown, seen: WeakSet<object>): unknown => {
+    if (input === null || input === undefined) return null;
+    const kind = typeof input;
+    if (kind === 'string' || kind === 'boolean') return input;
+    if (kind === 'number') return Number.isFinite(input) ? input : null;
+    if (kind === 'bigint') return input.toString();
+    if (kind === 'function' || kind === 'symbol') return undefined;
+    if (input instanceof Date) return Number.isNaN(input.getTime()) ? null : input.toISOString();
+    if (input instanceof Error) return { name: input.name, message: input.message };
+    if (Array.isArray(input)) {
+      if (seen.has(input)) return null;
+      seen.add(input);
+      const out = input.map((item) => {
+        const cleaned = sanitize(item, seen);
+        return cleaned === undefined ? null : cleaned;
+      });
+      seen.delete(input);
+      return out;
+    }
+    if (kind === 'object') {
+      const obj = input as Record<string, unknown>;
+      if (seen.has(obj)) return null;
+      seen.add(obj);
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (v === undefined) continue;
+        const cleaned = sanitize(v, seen);
+        if (cleaned !== undefined) out[k] = cleaned;
+      }
+      seen.delete(obj);
+      return out;
+    }
+    return null;
+  };
+  return sanitize(value, new WeakSet()) as T;
+}
+
 export default function activate(orca: OrcaWorkerApi): void {
   activeOrca = orca;
   disposables = [];
+
+  // Ensure every panel handler answer is strict plain JSON (no undefined / NaN / Infinity).
+  const handlePanel: OrcaWorkerApi['panels']['handle'] = ((
+    name: string,
+    fn: (input: unknown) => unknown
+  ) =>
+    orca.panels.handle(
+      name as never,
+      (async (input: unknown) => toPlainJson(await fn(input))) as never
+    )) as OrcaWorkerApi['panels']['handle'];
 
   // Initial status bar sync + watcher setup (fire-and-forget without crashing activation)
   void resolveRuntimeConfig(orca)
@@ -1426,14 +1519,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 1: library.snapshot
   disposables.push(
-    orca.panels.handle('library.snapshot', async (input) => {
+    handlePanel('library.snapshot', async (input) => {
       return buildSnapshot(orca, input);
     })
   );
 
   // Panel Request 2: article.setStatus
   disposables.push(
-    orca.panels.handle('article.setStatus', async (input) => {
+    handlePanel('article.setStatus', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const res = setArticleStatus(config, {
         id: input.id,
@@ -1457,7 +1550,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 3: article.ingest
   disposables.push(
-    orca.panels.handle('article.ingest', async (input) => {
+    handlePanel('article.ingest', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       try {
         const res = ingestArticle(config, {
@@ -1495,7 +1588,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 4: article.archive
   disposables.push(
-    orca.panels.handle('article.archive', async (input) => {
+    handlePanel('article.archive', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       try {
         const res = archiveArticle(config, { id: input.id });
@@ -1522,7 +1615,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 5: article.lint
   disposables.push(
-    orca.panels.handle('article.lint', async (input) => {
+    handlePanel('article.lint', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const detail = getArticleById(config, input.id, { includeBody: true, includeArchived: true });
       if (!detail) {
@@ -1547,7 +1640,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 6: article.launchReview (prefers Bot chat, falls back to agent.launch)
   disposables.push(
-    orca.panels.handle('article.launchReview', async (input) => {
+    handlePanel('article.launchReview', async (input) => {
       const { config, defaultAgent } = await resolveRuntimeConfig(orca);
       const article = getArticleById(config, input.id, { includeBody: false, includeArchived: true });
       if (!article) {
@@ -1594,7 +1687,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 7: article.openInObsidian
   disposables.push(
-    orca.panels.handle('article.openInObsidian', async (input) => {
+    handlePanel('article.openInObsidian', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       let absPath: string;
       try {
@@ -1651,7 +1744,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 8: inbox.enqueue
   disposables.push(
-    orca.panels.handle('inbox.enqueue', async (input) => {
+    handlePanel('inbox.enqueue', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const res = enqueueInboxItem(config, {
         input: input.input,
@@ -1675,7 +1768,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 9: inbox.remove
   disposables.push(
-    orca.panels.handle('inbox.remove', async (input) => {
+    handlePanel('inbox.remove', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const res = removeInboxItem(config, input.itemId);
       if (res.ok) {
@@ -1691,7 +1784,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 10: inbox.launchSingle
   disposables.push(
-    orca.panels.handle('inbox.launchSingle', async (input) => {
+    handlePanel('inbox.launchSingle', async (input) => {
       const { config, defaultAgent } = await resolveRuntimeConfig(orca);
       const trimmed = (input.input || '').trim();
       if (!trimmed) {
@@ -1748,7 +1841,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 11: automation.createBatch
   disposables.push(
-    orca.panels.handle('automation.createBatch', async (input) => {
+    handlePanel('automation.createBatch', async (input) => {
       const { config, defaultAgent } = await resolveRuntimeConfig(orca);
       const workspace = await pickLocalWorkspace(orca, config.templatesDir);
       const agent = await resolveEffectiveAgent(orca, input.agent?.trim() || defaultAgent);
@@ -1801,7 +1894,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 12: template.createVersion
   disposables.push(
-    orca.panels.handle('template.createVersion', async (input) => {
+    handlePanel('template.createVersion', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       try {
         const res = createTemplateVersion(config, {
@@ -1831,7 +1924,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 13: template.openFile (unified via editor.openTarget)
   disposables.push(
-    orca.panels.handle('template.openFile', async (input) => {
+    handlePanel('template.openFile', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const res = await openTargetInCenterEditor(orca, config, {
         kind: 'template',
@@ -1849,7 +1942,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 14: dirs.create
   disposables.push(
-    orca.panels.handle('dirs.create', async (input) => {
+    handlePanel('dirs.create', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const addToScanDirs = input.addToScanDirs !== false;
       try {
@@ -1883,7 +1976,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 15: dirs.setDefault
   disposables.push(
-    orca.panels.handle('dirs.setDefault', async (input) => {
+    handlePanel('dirs.setDefault', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const addToScanDirs = input.addToScanDirs !== false;
       try {
@@ -1916,7 +2009,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 16: article.getPreview
   disposables.push(
-    orca.panels.handle('article.getPreview', async (input) => {
+    handlePanel('article.getPreview', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const detail = getArticleById(config, input.id, { includeBody: true, includeArchived: true });
       if (!detail) {
@@ -1944,7 +2037,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 17: article.openInOrca
   disposables.push(
-    orca.panels.handle('article.openInOrca', async (input) => {
+    handlePanel('article.openInOrca', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const article = getArticleById(config, input.id, { includeBody: false, includeArchived: true });
       if (!article) {
@@ -2001,7 +2094,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 18: template.setDefault
   disposables.push(
-    orca.panels.handle('template.setDefault', async (input) => {
+    handlePanel('template.setDefault', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       try {
         const res = setDefaultTemplate(config, {
@@ -2036,7 +2129,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 19: dirs.toggleScan
   disposables.push(
-    orca.panels.handle('dirs.toggleScan', async (input) => {
+    handlePanel('dirs.toggleScan', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       try {
         const res = toggleScanDir(config, input.relDir, input.enabled);
@@ -2068,7 +2161,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   );
   // Panel Request 19b: dirs.toggleWritable (Obsidian directory write/read-only permission)
   disposables.push(
-    orca.panels.handle('dirs.toggleWritable', async (input) => {
+    handlePanel('dirs.toggleWritable', async (input) => {
       const { config, configPath } = await resolveRuntimeConfig(orca);
       try {
         const persistPath = process.env.NODE_TEST_CONTEXT ? undefined : configPath || getUserConfigPath();
@@ -2100,7 +2193,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 19c: config.setRequireConfirm (toggle human confirmation gate on Obsidian writes)
   disposables.push(
-    orca.panels.handle('config.setRequireConfirm', async (input) => {
+    handlePanel('config.setRequireConfirm', async (input) => {
       const { config, configPath } = await resolveRuntimeConfig(orca);
       try {
         const persistPath = process.env.NODE_TEST_CONTEXT ? undefined : configPath || getUserConfigPath();
@@ -2130,7 +2223,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 20: article.openReviewEditor (unified via editor.openTarget)
   disposables.push(
-    orca.panels.handle('article.openReviewEditor', async (input) => {
+    handlePanel('article.openReviewEditor', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const res = await openTargetInCenterEditor(orca, config, {
         kind: 'article',
@@ -2147,7 +2240,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 21: article.listSections
   disposables.push(
-    orca.panels.handle('article.listSections', async (input) => {
+    handlePanel('article.listSections', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const detail = getArticleById(config, input.id, { includeBody: true, includeArchived: true });
       if (!detail) {
@@ -2168,7 +2261,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 22: article.refineSelection
   disposables.push(
-    orca.panels.handle('article.refineSelection', async (input) => {
+    handlePanel('article.refineSelection', async (input) => {
       const selectedText = String(input.selectedText || '').trim();
       const instruction = String(input.instruction || '').trim();
       if (!selectedText || !instruction) {
@@ -2219,7 +2312,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   );
   // Panel Request 23: article.getFull
   disposables.push(
-    orca.panels.handle('article.getFull', async (input) => {
+    handlePanel('article.getFull', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const detail = getArticleById(config, input.id, { includeBody: true, includeArchived: true });
       if (!detail) {
@@ -2244,7 +2337,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 24: article.saveBody (direct inline/source edits from Canvas)
   disposables.push(
-    orca.panels.handle('article.saveBody', async (input) => {
+    handlePanel('article.saveBody', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       try {
         const res = saveUserDirectEdit(config, { id: input.id, body: input.body });
@@ -2277,7 +2370,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 25: article.acceptProposal
   disposables.push(
-    orca.panels.handle('article.acceptProposal', async (input) => {
+    handlePanel('article.acceptProposal', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const pending = getPendingProposal(config, input.id);
       if (!pending) {
@@ -2315,7 +2408,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 26: article.rejectProposal
   disposables.push(
-    orca.panels.handle('article.rejectProposal', async (input) => {
+    handlePanel('article.rejectProposal', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       clearPendingProposal(config, input.id);
       await broadcastLibraryChange(orca, getLibraryStats(config), config);
@@ -2329,7 +2422,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 27: vault.readFile
   disposables.push(
-    orca.panels.handle('vault.readFile', async (input) => {
+    handlePanel('vault.readFile', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       try {
         const detail = readVaultFile(config, input.relPath);
@@ -2381,7 +2474,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 28: vault.saveFile (preserves native frontmatter byte-for-byte)
   disposables.push(
-    orca.panels.handle('vault.saveFile', async (input) => {
+    handlePanel('vault.saveFile', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       try {
         const res = saveVaultFileDirect(config, {
@@ -2417,7 +2510,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 29: vault.sendToBot (read-only citation / critique of native Obsidian notes)
   disposables.push(
-    orca.panels.handle('vault.sendToBot', async (input) => {
+    handlePanel('vault.sendToBot', async (input) => {
       const { config, defaultAgent } = await resolveRuntimeConfig(orca);
       let fileInfo;
       try {
@@ -2464,7 +2557,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 30: vault.adopt (explicit opt-in to manage a native Obsidian note)
   disposables.push(
-    orca.panels.handle('vault.adopt', async (input) => {
+    handlePanel('vault.adopt', async (input) => {
       const { config, configPath } = await resolveRuntimeConfig(orca);
       try {
         const persistPath = process.env.NODE_TEST_CONTEXT ? undefined : configPath || getUserConfigPath();
@@ -2518,7 +2611,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 31: config.updateStorage
   disposables.push(
-    orca.panels.handle('config.updateStorage', async (input) => {
+    handlePanel('config.updateStorage', async (input) => {
       const { config, configPath } = await resolveRuntimeConfig(orca);
       try {
         const patch: Partial<ResearchConfig> = {};
@@ -2606,7 +2699,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 32: config.discoverVaults
   disposables.push(
-    orca.panels.handle('config.discoverVaults', async () => {
+    handlePanel('config.discoverVaults', async () => {
       return {
         ok: true,
         vaults: discoverObsidianVaults(),
@@ -2616,7 +2709,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 33: template.get
   disposables.push(
-    orca.panels.handle('template.get', async (input) => {
+    handlePanel('template.get', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const tpl = getTemplate(config, input.templateId, input.version);
       if (!tpl) {
@@ -2632,7 +2725,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 34: template.create
   disposables.push(
-    orca.panels.handle('template.create', async (input) => {
+    handlePanel('template.create', async (input) => {
       try {
         const { config } = await resolveRuntimeConfig(orca);
         const res = createTemplate(config, input);
@@ -2660,7 +2753,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 35: template.update
   disposables.push(
-    orca.panels.handle('template.update', async (input) => {
+    handlePanel('template.update', async (input) => {
       try {
         const { config } = await resolveRuntimeConfig(orca);
         const res = updateTemplate(config, input);
@@ -2691,7 +2784,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 36: template.setStatus
   disposables.push(
-    orca.panels.handle('template.setStatus', async (input) => {
+    handlePanel('template.setStatus', async (input) => {
       try {
         const { config } = await resolveRuntimeConfig(orca);
         const res = setTemplateStatus(config, input.templateId, input.version, input.status);
@@ -2715,7 +2808,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 37: template.diff
   disposables.push(
-    orca.panels.handle('template.diff', async (input) => {
+    handlePanel('template.diff', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       return diffTemplateVersions(config, input.templateId, input.fromVersion, input.toVersion);
     })
@@ -2723,7 +2816,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 38: template.sendToBot
   disposables.push(
-    orca.panels.handle('template.sendToBot', async (input) => {
+    handlePanel('template.sendToBot', async (input) => {
       try {
         const { config, defaultAgent } = await resolveRuntimeConfig(orca);
         const tpl = getTemplate(config, input.templateId, input.version);
@@ -2767,7 +2860,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 39: article.reanalyze
   disposables.push(
-    orca.panels.handle('article.reanalyze', async (input) => {
+    handlePanel('article.reanalyze', async (input) => {
       try {
         const { config, defaultAgent } = await resolveRuntimeConfig(orca);
         const tpl = getTemplate(config, input.templateId, input.templateVersion);
@@ -2837,7 +2930,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 40: sources.list
   disposables.push(
-    orca.panels.handle('sources.list', async (input) => {
+    handlePanel('sources.list', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       return {
         ok: true,
@@ -2848,7 +2941,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 41: sources.upsert
   disposables.push(
-    orca.panels.handle('sources.upsert', async (input) => {
+    handlePanel('sources.upsert', async (input) => {
       try {
         const { config } = await resolveRuntimeConfig(orca);
         const res = upsertSource(config, input?.source || {});
@@ -2867,7 +2960,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 42: sources.delete
   disposables.push(
-    orca.panels.handle('sources.delete', async (input) => {
+    handlePanel('sources.delete', async (input) => {
       try {
         const { config } = await resolveRuntimeConfig(orca);
         const res = deleteSource(config, input.id);
@@ -2886,7 +2979,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 43: sources.test
   disposables.push(
-    orca.panels.handle('sources.test', async (input) => {
+    handlePanel('sources.test', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       return testSourceConnectivity(config, input.id);
     })
@@ -2894,7 +2987,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 44: sources.updateSettings
   disposables.push(
-    orca.panels.handle('sources.updateSettings', async (input) => {
+    handlePanel('sources.updateSettings', async (input) => {
       try {
         const { config } = await resolveRuntimeConfig(orca);
         const res = updateResearchSettings(config, {
@@ -2920,7 +3013,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 45: template.proposePatch
   disposables.push(
-    orca.panels.handle('template.proposePatch', async (input) => {
+    handlePanel('template.proposePatch', async (input) => {
       try {
         const { config } = await resolveRuntimeConfig(orca);
         const res = proposeTemplatePatch(config, input);
@@ -2941,7 +3034,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 46: template.acceptProposal
   disposables.push(
-    orca.panels.handle('template.acceptProposal', async (input) => {
+    handlePanel('template.acceptProposal', async (input) => {
       try {
         const { config } = await resolveRuntimeConfig(orca);
         const res = applyTemplateProposal(config, input);
@@ -2970,7 +3063,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 47: template.rejectProposal
   disposables.push(
-    orca.panels.handle('template.rejectProposal', async (input) => {
+    handlePanel('template.rejectProposal', async (input) => {
       try {
         const { config } = await resolveRuntimeConfig(orca);
         const res = rejectTemplateProposal(config, input);
@@ -2984,7 +3077,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 48: template.refineSelection
   disposables.push(
-    orca.panels.handle('template.refineSelection', async (input) => {
+    handlePanel('template.refineSelection', async (input) => {
       const selectedText = String(input.selectedText || '').trim();
       const instruction = String(input.instruction || '').trim();
       if (!selectedText || !instruction) {
@@ -3030,7 +3123,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 49: vault.readAsset
   disposables.push(
-    orca.panels.handle('vault.readAsset', async (input) => {
+    handlePanel('vault.readAsset', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       return readVaultBinaryAsset(config, input);
     })
@@ -3038,7 +3131,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 50: config.setConfirmTemplate
   disposables.push(
-    orca.panels.handle('config.setConfirmTemplate', async (input) => {
+    handlePanel('config.setConfirmTemplate', async (input) => {
       try {
         const { config, configPath } = await resolveRuntimeConfig(orca);
         const res = setConfirmTemplateBeforeRun(config, Boolean(input?.enabled), { configPath });
@@ -3059,7 +3152,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 51: mermaid.render (offline worker-side beautiful-mermaid SVG renderer)
   disposables.push(
-    orca.panels.handle('mermaid.render', async (input) => {
+    handlePanel('mermaid.render', async (input) => {
       return renderMermaidDiagram(String(input?.code || ''), {
         theme: input?.theme === 'light' ? 'light' : 'dark',
       });
@@ -3068,7 +3161,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 52: editor.openTarget (unified desktop Center Editor launcher with optional bridge)
   disposables.push(
-    orca.panels.handle('editor.openTarget', async (input) => {
+    handlePanel('editor.openTarget', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       return openTargetInCenterEditor(orca, config, input);
     })
@@ -3076,7 +3169,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 53: editor.resolveContext (resolve live article / vault-note / template context from editor rawText)
   disposables.push(
-    orca.panels.handle('editor.resolveContext', async (input) => {
+    handlePanel('editor.resolveContext', async (input) => {
       const { config } = await resolveRuntimeConfig(orca);
       const rawText = String(input?.rawText || '');
       const { yamlText, hasFrontmatter } = splitFrontmatter(rawText);
@@ -3194,8 +3287,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
 
       // 3. Bridge map or recent opened targets match for native Vault notes (no id / template_id)
-      const bridgeRoot = resolveBridgeRootFallback(config);
-      const bridgeEntry = bridgeRoot ? lookupBridgeEntry({ bridgeRoot, rawText }) : null;
+      let bridgeEntry: ReturnType<typeof lookupBridgeEntry> = null;
+      for (const bridgeRoot of getTrackedBridgeRoots(config)) {
+        const hit = lookupBridgeEntry({ bridgeRoot, rawText });
+        if (hit) {
+          bridgeEntry = hit;
+          break;
+        }
+      }
       if (bridgeEntry?.kind === 'vault-note' && bridgeEntry.relPath) {
         try {
           const vf = readVaultFile(config, bridgeEntry.relPath, { maxChars: 1000 });
@@ -3283,7 +3382,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 54: sources.configure (save/clear API key in chmod-0600 secrets.json + update source + optional connectivity test)
   disposables.push(
-    orca.panels.handle('sources.configure', async (input) => {
+    handlePanel('sources.configure', async (input) => {
       try {
         const { config } = await resolveRuntimeConfig(orca);
         const beforeSnap = listSourcesWithStatus(config);
@@ -3365,7 +3464,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 55: template.saveRawFromEditor (save prompt edited in Center Editor; CoW for bundled)
   disposables.push(
-    orca.panels.handle('template.saveRawFromEditor', async (input) => {
+    handlePanel('template.saveRawFromEditor', async (input) => {
       try {
         const { config } = await resolveRuntimeConfig(orca);
         const existing = getTemplate(config, input.templateId, input.version);
@@ -3431,18 +3530,19 @@ export default function activate(orca: OrcaWorkerApi): void {
           changelog: input.changelog || (nextMode === 'new_version' ? '在中间编辑区存为新版本' : '在中间编辑区保存'),
         });
 
-        const bridgeRoot = resolveBridgeRootFallback(config);
-        if (bridgeRoot && updated.template?.raw) {
-          try {
-            updateBridgeMappingSource({
-              bridgeRoot,
-              oldSourcePath: existing.filePath,
-              newSourcePath: updated.filePath,
-              templateSource: 'user',
-              rawText: updated.template.raw,
-            });
-          } catch {
-            // ignore
+        if (updated.template?.raw) {
+          for (const bridgeRoot of getTrackedBridgeRoots(config)) {
+            try {
+              updateBridgeMappingSource({
+                bridgeRoot,
+                oldSourcePath: existing.filePath,
+                newSourcePath: updated.filePath,
+                templateSource: 'user',
+                rawText: updated.template.raw,
+              });
+            } catch {
+              // ignore
+            }
           }
         }
         refreshDirWatchers(orca, config);
@@ -3468,7 +3568,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 56: editor.notifyFocused (keeps active-context.json synced when switching open tabs)
   disposables.push(
-    orca.panels.handle('editor.notifyFocused', async (input) => {
+    handlePanel('editor.notifyFocused', async (input) => {
       if (!input || !input.kind) return { ok: false };
       saveActiveContextSafe(orca, {
         kind: input.kind,
@@ -3485,7 +3585,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 57: sync.save
   disposables.push(
-    orca.panels.handle('sync.save', async (input) => {
+    handlePanel('sync.save', async (input) => {
       try {
         const { config, configPath } = await resolveRuntimeConfig(orca);
         const nextSync = normalizeSyncConfigShape(input?.syncConfig, config.syncConfig);
@@ -3518,7 +3618,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 58: sync.test
   disposables.push(
-    orca.panels.handle('sync.test', async (input) => {
+    handlePanel('sync.test', async (input) => {
       try {
         const { config } = await resolveRuntimeConfig(orca);
         const res = await testSyncConnection(config, input?.syncConfig || {}, {
@@ -3533,7 +3633,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Panel Request 59: sync.run
   disposables.push(
-    orca.panels.handle('sync.run', async (input) => {
+    handlePanel('sync.run', async (input) => {
       try {
         const { config, configPath } = await resolveRuntimeConfig(orca);
         const targetConfigPath = process.env.NODE_TEST_CONTEXT
@@ -3564,6 +3664,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 export function deactivate(): void {
   stopSyncTimer();
   closeDirWatchers();
+  trackedBridgeRoots.clear();
+  cachedBridgeRoot = '';
   for (const item of disposables) {
     try {
       item.dispose();

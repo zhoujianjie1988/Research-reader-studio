@@ -7,6 +7,8 @@ import {
   getArticleById,
   loadConfig,
   splitFrontmatter,
+  syncBridgeToSource,
+  syncSourceToBridge,
 } from './core/index.mjs';
 import * as workerModule from './worker';
 
@@ -866,6 +868,201 @@ test('worker falls back stale defaultTemplate paper-deep to bundled cross-insigh
     ['cross-insight', 'video-script']
   );
   assert.equal(snap.config.defaultTemplate, 'cross-insight');
+  assert.deepEqual(activeWorker.refusals, []);
+});
+
+function assertStrictJson(value: unknown, trail = '$'): void {
+  assert.notEqual(value, undefined, `strict JSON violation: undefined at ${trail}`);
+  if (value === null) return;
+  const kind = typeof value;
+  if (kind === 'string' || kind === 'boolean') return;
+  if (kind === 'number') {
+    assert.equal(Number.isFinite(value), true, `strict JSON violation: non-finite number at ${trail}`);
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, idx) => assertStrictJson(item, `${trail}[${idx}]`));
+    return;
+  }
+  assert.equal(kind, 'object', `strict JSON violation: unsupported type ${kind} at ${trail}`);
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    assert.notEqual(v, undefined, `strict JSON violation: undefined property at ${trail}.${k}`);
+    assertStrictJson(v, `${trail}.${k}`);
+  }
+}
+
+test('worker article.ingest (success and failure paths) and sibling handlers return strict JSON with zero undefined values', async () => {
+  const { draft, host } = setupSandbox();
+  activeWorker = await mountWorker(workerModule, { host });
+
+  // 1. Success path for article.ingest
+  const okIngest = await activeWorker.request('article.ingest', {
+    draftId: draft.id,
+    targetDir: 'orca_文章解读',
+  });
+  assert.equal(okIngest.ok, true);
+  assert.equal(okIngest.article?.ingested, true);
+  assert.equal(okIngest.article?.storageDir, 'orca_文章解读');
+  assertStrictJson(okIngest, 'article.ingest(success)');
+
+  // 2. Failure path: missing draft
+  const missingIngest = await activeWorker.request('article.ingest', {
+    draftId: 'art_nonexistent_000000',
+    targetDir: 'orca_文章解读',
+  });
+  assert.equal(missingIngest.ok, false);
+  assertStrictJson(missingIngest, 'article.ingest(missing)');
+
+  // 3. Failure path: duplicate source
+  const cfg = buildDefaultTestConfig(host);
+  const dupDraft = createDraft(cfg, {
+    title: '重复来源测试草稿',
+    sourceTitle: 'Test Paper',
+    sourceType: 'paper',
+    sources: ['https://arxiv.org/abs/2501.12345'],
+    templateId: 'paper-deep',
+    body: '# 重复测试\n\n## 核心结论\n重复来源。\n\n## 个人批注与追问\n<!-- USER_NOTES_START -->\n<!-- USER_NOTES_END -->\n',
+    keepBoth: true,
+  });
+  const dupIngest = await activeWorker.request('article.ingest', {
+    draftId: dupDraft.id,
+    targetDir: 'orca_文章解读',
+  });
+  assert.equal(dupIngest.ok, false);
+  assert.equal(dupIngest.code, 'DUPLICATE_SOURCE');
+  assertStrictJson(dupIngest, 'article.ingest(duplicate)');
+
+  // 4. Sibling handlers strict JSON audit
+  const statusRes = await activeWorker.request('article.setStatus', {
+    id: draft.id,
+    readStatus: 'read',
+  });
+  assert.equal(statusRes.ok, true);
+  assertStrictJson(statusRes, 'article.setStatus');
+
+  const openObsRes = await activeWorker.request('article.openInObsidian', { id: draft.id });
+  assert.equal(openObsRes.ok, true);
+  assertStrictJson(openObsRes, 'article.openInObsidian');
+
+  const openEditorRes = await activeWorker.request('editor.openTarget', {
+    kind: 'article',
+    id: draft.id,
+  });
+  assert.equal(openEditorRes.ok, true);
+  assertStrictJson(openEditorRes, 'editor.openTarget');
+
+  const archiveRes = await activeWorker.request('article.archive', { id: draft.id });
+  assert.equal(archiveRes.ok, true);
+  assertStrictJson(archiveRes, 'article.archive');
+
+  assert.deepEqual(activeWorker.refusals, []);
+});
+
+test('worker editor.openTarget prefers focused folder workspace (e.g. Bot chat) over unrelated worktree and supports bidirectional sync', async () => {
+  const { draft, vaultRoot } = setupSandbox();
+  const botFolderDir = path.join(tmpRoot, 'bot-home');
+  const unrelatedWorktreeDir = path.join(tmpRoot, 'unrelated-wt');
+  fs.mkdirSync(botFolderDir, { recursive: true });
+  fs.mkdirSync(unrelatedWorktreeDir, { recursive: true });
+
+  const draftsDir = path.join(tmpRoot, 'drafts');
+  const templatesDir = path.join(tmpRoot, 'templates');
+  const focusedHost = mockHost({
+    settings: {
+      vaultRoot,
+      defaultDir: 'orca_文章解读',
+      scanDirs: 'orca_文章解读',
+      draftsDir,
+      templatesDir,
+      inboxPath: path.join(draftsDir, 'inbox.json'),
+      attachmentMode: 'relative',
+      defaultTemplate: 'paper-deep',
+      defaultAgent: 'codex',
+    },
+    storage: {
+      skipExternalOpen: true,
+    },
+    results: {
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'ws-unrelated-wt',
+            kind: 'worktree',
+            name: 'project-temp02',
+            path: unrelatedWorktreeDir,
+            branch: 'main',
+            hostId: 'local',
+          },
+          {
+            id: 'ws-bot-folder',
+            kind: 'folder',
+            name: 'bot',
+            path: botFolderDir,
+            branch: null,
+            hostId: 'local',
+          },
+        ],
+        truncated: false,
+      },
+      'workspace.readContext': {
+        workspaceId: 'ws-bot-folder',
+        branch: '',
+        displayName: 'bot',
+        terminals: [],
+      },
+    },
+  });
+
+  activeWorker = await mountWorker(workerModule, { host: focusedHost });
+
+  // 1. Ingest draft, then open official Vault article via editor.openTarget
+  const ingestRes = await activeWorker.request('article.ingest', {
+    draftId: draft.id,
+    targetDir: 'orca_文章解读',
+  });
+  assert.equal(ingestRes.ok, true);
+  assert.ok(ingestRes.filePath && fs.existsSync(ingestRes.filePath));
+
+  const openRes = await activeWorker.request('editor.openTarget', {
+    kind: 'article',
+    id: draft.id,
+  });
+  assert.equal(openRes.ok, true);
+  assert.equal(openRes.bridged, true);
+  assert.ok(openRes.path && fs.existsSync(openRes.path));
+
+  // Bridge file must live inside the focused non-git Bot folder workspace, NOT the unrelated worktree
+  const expectedBridgeDir = fs.realpathSync(path.join(botFolderDir, '.research-bridge'));
+  assert.ok(
+    fs.realpathSync(openRes.path).startsWith(expectedBridgeDir + path.sep),
+    `expected bridge inside ${expectedBridgeDir}, got ${openRes.path}`
+  );
+  assert.equal(fs.existsSync(path.join(unrelatedWorktreeDir, '.research-bridge')), false);
+
+  // 2. Bidirectional sync: bridge -> Vault source
+  const cfg = buildDefaultTestConfig(focusedHost);
+  const editedBridgeRaw = `${fs.readFileSync(openRes.path, 'utf8')}\n- BOT_WORKSPACE_BRIDGE_EDIT\n`;
+  fs.writeFileSync(openRes.path, editedBridgeRaw, 'utf8');
+  const b2s = syncBridgeToSource({
+    bridgeRoot: botFolderDir,
+    bridgePath: openRes.path,
+    config: cfg,
+  });
+  assert.equal(b2s.ok, true);
+  assert.equal(b2s.changed, true);
+  assert.ok(fs.readFileSync(ingestRes.filePath, 'utf8').includes('BOT_WORKSPACE_BRIDGE_EDIT'));
+
+  // 3. Bidirectional sync: Vault source -> bridge
+  const editedVaultRaw = `${fs.readFileSync(ingestRes.filePath, 'utf8')}\n- VAULT_TO_BOT_BRIDGE_EDIT\n`;
+  fs.writeFileSync(ingestRes.filePath, editedVaultRaw, 'utf8');
+  const s2b = syncSourceToBridge({
+    bridgeRoot: botFolderDir,
+    sourcePath: ingestRes.filePath,
+  });
+  assert.equal(s2b.ok, true);
+  assert.equal(s2b.updatedCount, 1);
+  assert.ok(fs.readFileSync(openRes.path, 'utf8').includes('VAULT_TO_BOT_BRIDGE_EDIT'));
+
   assert.deepEqual(activeWorker.refusals, []);
 });
 

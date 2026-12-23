@@ -748,6 +748,24 @@ const SHARED_VISUAL_CSS = `
     color: color-mix(in srgb, #16a34a 75%, var(--foreground, #171717));
     border-color: rgba(22, 163, 74, 0.44);
     background: rgba(22, 163, 74, 0.14);
+    font-weight: 600;
+  }
+  @media (prefers-color-scheme: dark) {
+    .badge-ok {
+      color: #86efac;
+      border-color: rgba(74, 222, 128, 0.45);
+      background: rgba(74, 222, 128, 0.16);
+    }
+  }
+  :root[data-cv-theme="dark"] .badge-ok {
+    color: #86efac;
+    border-color: rgba(74, 222, 128, 0.45);
+    background: rgba(74, 222, 128, 0.16);
+  }
+  :root[data-cv-theme="light"] .badge-ok {
+    color: #15803d;
+    border-color: rgba(21, 128, 61, 0.4);
+    background: rgba(21, 128, 61, 0.12);
   }
   .badge-warn {
     color: color-mix(in srgb, #d97706 72%, var(--foreground, #171717));
@@ -857,8 +875,8 @@ const SHARED_VISUAL_CSS = `
     border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
     background: var(--muted, #f0f0f4);
     color: var(--foreground, #171717);
-    border-radius: 6px;
-    padding: 2px 7px;
+    border-radius: 999px;
+    padding: 3px 9px;
     font-size: 11px;
     line-height: 1.4;
     font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
@@ -1177,13 +1195,16 @@ const SHARED_VISUAL_CSS = `
     font-size: 12px;
     line-height: 1.35;
     min-height: 36px;
-    padding: 6px 9px;
-    border-radius: 7px;
+    padding: 6px 12px;
+    border-radius: 999px;
     background: var(--muted, #f0f0f4);
     color: var(--foreground, #171717);
     border: 1px solid var(--border, rgba(128, 128, 128, 0.28));
     font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif);
-    white-space: nowrap;
+    white-space: normal;
+    text-align: center;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
   .cv-cmd-primary {
     background: var(--primary, #18181b);
@@ -1286,6 +1307,17 @@ const SHARED_VISUAL_CSS = `
     gap: 8px;
     flex-wrap: wrap;
   }
+  @media (max-width: 430px) {
+    .cv-head, .cv-actions, .wb-section { padding: 12px; }
+    .cv-title { font-size: 16.5px; }
+    .cv-badges { gap: 5px; }
+    .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+    .sec-h { flex-wrap: wrap; row-gap: 4px; }
+    .wb-sec-head { flex-wrap: wrap; row-gap: 6px; }
+    .cv-cmd-row { gap: 6px; }
+    .cv-cmd { min-height: 38px; padding: 7px 12px; font-size: 12.5px; }
+    .wb-item { padding: 9px 10px; }
+  }
 `;
 
 const SHARED_VISUAL_SCRIPT = `<script id="rr-cv-script">
@@ -1374,8 +1406,9 @@ const SHARED_VISUAL_SCRIPT = `<script id="rr-cv-script">
 })();
 </script>`;
 
-function renderActionFooterHtml({ kind, ingested, defaultDir }) {
+function renderActionFooterHtml({ kind, ingested, defaultDir, storageDir = '' }) {
   const dirLabel = escapeHtml(defaultDir || 'orca_文章解读');
+  const ingestedLabel = storageDir ? `✓ 已入库 · ${escapeHtml(storageDir)}` : '✓ 已入库';
   let groupsHtml = '';
 
   if (kind === 'template') {
@@ -1392,10 +1425,10 @@ function renderActionFooterHtml({ kind, ingested, defaultDir }) {
   } else if (kind === 'article' && ingested === false) {
     groupsHtml = `
       <div class="cv-cmd-group">
-        <div class="cv-group-label">审核与入库（默认目录：${dirLabel}）</div>
+        <div class="cv-group-label">入库至：${dirLabel}</div>
         <div class="cv-cmd-row">
           <button type="button" class="cv-cmd cv-cmd-primary" data-cmd="已审入库">✓ 已审入库</button>
-          <button type="button" class="cv-cmd" data-cmd="入库">入库</button>
+          <button type="button" class="cv-cmd" data-cmd="入库">📥 入库</button>
           <button type="button" class="cv-cmd" data-cmd="看完入库">看完入库</button>
           <button type="button" class="cv-cmd" data-cmd="已读">已读</button>
           <button type="button" class="cv-cmd" data-cmd="已审">已审</button>
@@ -1417,9 +1450,13 @@ function renderActionFooterHtml({ kind, ingested, defaultDir }) {
         </div>
       </div>`;
   } else {
+    const statusGroupTitle =
+      kind === 'article' && ingested === true
+        ? `状态与修订（${ingestedLabel}）`
+        : '状态与修订';
     groupsHtml = `
       <div class="cv-cmd-group">
-        <div class="cv-group-label">状态与修订</div>
+        <div class="cv-group-label">${statusGroupTitle}</div>
         <div class="cv-cmd-row">
           <button type="button" class="cv-cmd" data-cmd="已读">已读</button>
           <button type="button" class="cv-cmd" data-cmd="已审">已审</button>
@@ -1457,6 +1494,7 @@ function buildHtmlDocument({
   bodyHtml,
   notesHtml,
   defaultDir,
+  storageDir = '',
   truncated,
 }) {
   return `<!doctype html>
@@ -1481,7 +1519,7 @@ function buildHtmlDocument({
     ${truncated ? '<div class="trunc-note">正文较长，预览卡已按 512 KB 上限截断；请查阅对应 Markdown 文档或在对话中按 §N 查看。</div>' : ''}
   </main>
   ${notesHtml}
-  ${renderActionFooterHtml({ kind, ingested, defaultDir })}
+  ${renderActionFooterHtml({ kind, ingested, defaultDir, storageDir })}
 </div>
 ${SHARED_VISUAL_SCRIPT}
 </body>
@@ -1497,6 +1535,7 @@ export function renderChatVisualHtml({
   badges = [],
   body = '',
   defaultDir = 'orca_文章解读',
+  storageDir = '',
   sections,
   katexRender = null,
   mermaidSvgs = null,
@@ -1545,6 +1584,7 @@ export function renderChatVisualHtml({
     bodyHtml: renderMarkdownBlocks(workingBody, renderOpts),
     notesHtml,
     defaultDir,
+    storageDir,
     truncated: false,
   });
 
@@ -1563,6 +1603,7 @@ export function renderChatVisualHtml({
         bodyHtml: renderMarkdownBlocks(workingBody, renderOpts),
         notesHtml,
         defaultDir,
+        storageDir,
         truncated: true,
       });
       ratio *= 0.75;
@@ -1621,7 +1662,7 @@ export function renderWorkbenchVisualHtml({
     `<span class="badge">未读 ${Number(stats.unread ?? 0)}</span>`,
     `<span class="badge badge-warn">待审 ${Number(stats.pendingReview ?? 0)}</span>`,
     `<span class="badge badge-ok">已入库 ${Number(stats.ingested ?? safeRecent.length)}</span>`,
-    `<span class="badge">默认目录：${escapeHtml(defaultDir || '文章研读')}</span>`,
+    `<span class="badge">入库至：${escapeHtml(defaultDir || '文章研读')}</span>`,
     `<span class="badge badge-primary">${wsMode === 'remote' ? `☁️ ${escapeHtml(wsHost)}` : `🗂️ ${escapeHtml(wsHost)}`}</span>`,
     ...(syncEnabled ? [`<span class="badge badge-ok">🔄 同步已启用</span>`] : []),
     ...(pendingCount > 0 ? [`<span class="badge badge-primary">待确认修改 ${pendingCount}</span>`] : []),
@@ -1665,10 +1706,9 @@ export function renderWorkbenchVisualHtml({
             (a) => `<div class="wb-item">
               <div class="wb-item-title">${escapeHtml(a.title || a.id)}</div>
               <div class="wb-item-meta">
-                <span class="badge badge-ok">已入库</span>
+                <span class="badge badge-ok">${a.storageDir ? `✓ 已入库 · ${escapeHtml(a.storageDir)}` : '✓ 已入库'}</span>
                 <span class="badge">${escapeHtml(readStatusLabel(a.readStatus))}</span>
                 <span class="badge ${a.reviewStatus === 'reviewed' ? 'badge-ok' : 'badge-warn'}">${escapeHtml(reviewStatusLabel(a.reviewStatus))}</span>
-                ${a.storageDir ? `<span class="badge">${escapeHtml(a.storageDir)}</span>` : ''}
               </div>
               <div class="cv-cmd-row">
                 <button type="button" class="cv-cmd" data-cmd="看 ${escapeHtml(a.id)}">查看卡片</button>
@@ -1917,6 +1957,7 @@ export async function writeChatVisualFile(config, payload = {}) {
 
   let kind = 'article';
   let ingested = undefined;
+  let storageDir = '';
   let targetId = '';
   let displayTitle = '';
   let subtitle = '';
@@ -1937,11 +1978,15 @@ export async function writeChatVisualFile(config, payload = {}) {
     }
     kind = 'article';
     ingested = Boolean(art.ingested);
+    storageDir = art.storageDir || '';
     targetId = art.id;
     displayTitle = payload.title ? String(payload.title).trim() : art.title;
     subtitle = art.sourceTitle && art.sourceTitle !== displayTitle ? art.sourceTitle : art.id;
     badges = [
-      { label: art.ingested ? '已入库' : '草稿', tone: art.ingested ? 'ok' : 'warn' },
+      {
+        label: art.ingested ? (art.storageDir ? `✓ 已入库 · ${art.storageDir}` : '✓ 已入库') : '📦 草稿',
+        tone: art.ingested ? 'ok' : 'warn',
+      },
       { label: readStatusLabel(art.readStatus) },
       {
         label: reviewStatusLabel(art.reviewStatus),
@@ -1966,13 +2011,21 @@ export async function writeChatVisualFile(config, payload = {}) {
     }
     kind = rf.kind === 'managed' && rf.article ? 'article' : 'vault-note';
     ingested = kind === 'article' ? Boolean(rf.article?.ingested) : undefined;
+    storageDir = kind === 'article' ? rf.article?.storageDir || '' : '';
     targetId = rf.article?.id || rf.relPath;
     displayTitle = payload.title ? String(payload.title).trim() : rf.title || path.basename(rf.relPath);
     subtitle = rf.relPath;
     badges =
       kind === 'article' && rf.article
         ? [
-            { label: rf.article.ingested ? '已入库' : '草稿', tone: rf.article.ingested ? 'ok' : 'warn' },
+            {
+              label: rf.article.ingested
+                ? rf.article.storageDir
+                  ? `✓ 已入库 · ${rf.article.storageDir}`
+                  : '✓ 已入库'
+                : '📦 草稿',
+              tone: rf.article.ingested ? 'ok' : 'warn',
+            },
             { label: readStatusLabel(rf.article.readStatus) },
             { label: reviewStatusLabel(rf.article.reviewStatus) },
           ]
@@ -2020,6 +2073,7 @@ export async function writeChatVisualFile(config, payload = {}) {
     badges,
     body: cleanBody,
     defaultDir: config.defaultDir || 'orca_文章解读',
+    storageDir,
     sections,
     katexRender,
     mermaidSvgs,
