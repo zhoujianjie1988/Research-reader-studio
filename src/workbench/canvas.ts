@@ -2,6 +2,7 @@ export type MarkdownBlockKind =
   | 'heading'
   | 'callout'
   | 'table'
+  | 'html'
   | 'code'
   | 'math'
   | 'list'
@@ -178,13 +179,36 @@ export function parseMarkdownBlocks(body: string): MarkdownBlock[] {
       continue;
     }
 
+    // Inline HTML / SVG visual block (keep multi-line blocks intact even across blank lines)
+    const htmlOpenMatch = /^<(div|figure|svg|section|details|table)(?=\s|>|\/)/i.exec(trimmed);
+    if (htmlOpenMatch) {
+      const tagName = htmlOpenMatch[1].toLowerCase();
+      const openRe = new RegExp(`<${tagName}(?=\\s|>|\\/)[^>]*>`, 'gi');
+      const closeRe = new RegExp(`</${tagName}\\s*>`, 'gi');
+      const start = i;
+      let depth = 0;
+      while (i < lines.length) {
+        const curLine = lines[i];
+        const opens = curLine.match(openRe) || [];
+        for (const tag of opens) {
+          if (!/\/\s*>$/.test(tag)) depth += 1;
+        }
+        const closes = curLine.match(closeRe) || [];
+        depth -= closes.length;
+        i += 1;
+        if (depth <= 0) break;
+      }
+      push('html', start, Math.min(i - 1, lines.length - 1));
+      continue;
+    }
+
     // Paragraph
     const start = i;
     i += 1;
     while (
       i < lines.length &&
       lines[i].trim() &&
-      !/^(#{1,4}\s|>|```|~~~|\$\$|-{3,}|\*{3,}|_{3,}|[-*+]\s|\d+\.\s|<!--\s*USER_NOTES)/.test(
+      !/^(#{1,4}\s|>|```|~~~|\$\$|-{3,}|\*{3,}|_{3,}|[-*+]\s|\d+\.\s|<!--\s*USER_NOTES|<(?:div|figure|svg|section|details|table)(?=\s|>|\/))/i.test(
         lines[i].trim()
       ) &&
       !(lines[i].includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))

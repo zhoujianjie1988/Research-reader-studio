@@ -1563,4 +1563,60 @@ describe('lint, templates, and inbox', () => {
     assert.equal(back.changed, true);
     assert.ok(fs.readFileSync(ingested.filePath, 'utf8').includes('SPECIAL_BRIDGE_EDIT'));
   });
+
+  it('resolves draft assets across bridge/default baseFilePath and renders safe inline HTML/SVG visuals on mobile', () => {
+    const { root, config } = makeSandbox();
+    const assetDir = path.join(config.draftsDir, 'assets', 'art_20261224_demo');
+    fs.mkdirSync(assetDir, { recursive: true });
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex'
+    );
+    fs.writeFileSync(path.join(assetDir, 'fig1-overview.png'), pngBytes);
+
+    const resNoBase = readVaultBinaryAsset(config, { target: 'assets/art_20261224_demo/fig1-overview.png' });
+    assert.equal(resNoBase.ok, true);
+    assert.equal(resNoBase.mimeType, 'image/png');
+    assert.ok(resNoBase.dataUrl.startsWith('data:image/png;base64,'));
+
+    const fakeBridgeFile = path.join(root, '.research-bridge', 'demo__123456.md');
+    const resBridge = readVaultBinaryAsset(config, {
+      target: 'assets/art_20261224_demo/fig1-overview.png',
+      baseFilePath: fakeBridgeFile,
+    });
+    assert.equal(resBridge.ok, true);
+    assert.equal(resBridge.mimeType, 'image/png');
+
+    const mdWithVisuals = [
+      '# 视觉卡片测试',
+      '',
+      '## 一、核心指标',
+      '',
+      '<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;" onclick="alert(1)">',
+      '  <div style="padding:10px;border-radius:8px;"><strong>+28.5 pp</strong><span>难题 SGC</span></div>',
+      '  <script>alert(2)</script>',
+      '</div>',
+      '',
+      '<svg viewBox="0 0 200 80" xmlns="http://www.w3.org/2000/svg">',
+      '  <rect x="4" y="4" width="192" height="72" rx="8" fill="none" stroke="#3b82f6" />',
+      '  <text x="100" y="44" text-anchor="middle">因果机理图</text>',
+      '  <foreignObject><script>alert(3)</script></foreignObject>',
+      '</svg>',
+    ].join('\n');
+
+    const html = renderChatVisualHtml({
+      kind: 'article',
+      title: '视觉卡片测试',
+      body: mdWithVisuals,
+    });
+    assert.ok(html.includes('class="inline-visual-block"'));
+    assert.ok(html.includes('<strong>+28.5 pp</strong>'));
+    assert.ok(html.includes('<svg viewBox="0 0 200 80"'));
+    assert.ok(html.includes('因果机理图'));
+    assert.equal(html.includes('alert(1)'), false);
+    assert.equal(html.includes('alert(2)'), false);
+    assert.equal(html.includes('alert(3)'), false);
+    assert.equal(html.includes('<foreignObject'), false);
+    assert.equal(html.includes('&lt;div style='), false);
+  });
 });

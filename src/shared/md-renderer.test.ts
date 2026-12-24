@@ -54,3 +54,17 @@ test('renders collapsible Obsidian callouts, task checkboxes, hljs code and merm
   assert.ok(imgEmbed.html.includes('data-asset-src="bench-chart.png"'));
   assert.ok(!imgEmbed.html.includes('data-asset-data-asset-src'));
 });
+
+test('renders inline HTML KPI cards and safe SVG diagrams while blocking foreignObject and script', () => {
+  const visual = [
+    '<div style="display:flex;gap:8px;" onclick="alert(1)">',
+    '  <svg viewBox="0 0 120 40"><rect x="2" y="2" width="116" height="36" rx="6" /><text x="60" y="24">OK</text><foreignObject><script>alert(2)</script></foreignObject></svg>',
+    '</div>',
+  ].join('\n');
+  const res = renderRichMarkdownHtml(visual);
+  assert.ok(res.html.includes('<svg viewBox="0 0 120 40">'));
+  assert.ok(res.html.includes('<text x="60" y="24">OK</text>'));
+  assert.ok(!res.html.includes('alert(1)'));
+  assert.ok(!res.html.includes('alert(2)'));
+  assert.ok(!res.html.includes('foreignObject'));
+});

@@ -901,6 +901,8 @@ export function readVaultBinaryAsset(
     candidates.push(path.resolve(vaultRoot, decoded));
     candidates.push(path.resolve(vaultRoot, 'assets', decoded));
     candidates.push(path.resolve(vaultRoot, 'assets', 'orca_articles', decoded));
+    candidates.push(path.resolve(draftsDir, decoded));
+    candidates.push(path.resolve(draftsDir, 'assets', decoded));
     if (config.defaultDir) {
       candidates.push(path.resolve(vaultRoot, config.defaultDir, decoded));
       candidates.push(path.resolve(vaultRoot, config.defaultDir, 'assets', decoded));
@@ -926,7 +928,9 @@ export function readVaultBinaryAsset(
     const found =
       findFileByNameShallow(baseDir, baseLower, 3) ||
       findFileByNameShallow(path.join(vaultRoot, 'assets'), baseLower, 4) ||
-      findFileByNameShallow(vaultRoot, baseLower, 4);
+      findFileByNameShallow(vaultRoot, baseLower, 4) ||
+      findFileByNameShallow(path.join(draftsDir, 'assets'), baseLower, 4) ||
+      findFileByNameShallow(draftsDir, baseLower, 4);
     if (found) {
       try {
         assertWithinRoot(found, allowedRoots);

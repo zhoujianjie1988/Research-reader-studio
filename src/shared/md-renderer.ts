@@ -125,27 +125,41 @@ function sanitizeHtmlSafe(dirty: string): string {
   if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
     return DOMPurify.sanitize(dirty, {
       ALLOWED_TAGS: [
-        'a', 'b', 'blockquote', 'br', 'code', 'col', 'colgroup', 'dd', 'del', 'details',
-        'div', 'dl', 'dt', 'em', 'figcaption', 'figure', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-        'hr', 'i', 'img', 'input', 'li', 'mark', 'ol', 'p', 'pre', 's', 'span', 'strong',
-        'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'u',
-        'ul', 'button',
+        'a', 'article', 'aside', 'b', 'blockquote', 'br', 'code', 'col', 'colgroup', 'dd',
+        'del', 'details', 'div', 'dl', 'dt', 'em', 'figcaption', 'figure', 'footer',
+        'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'i', 'img', 'input', 'li',
+        'mark', 'ol', 'p', 'pre', 's', 'section', 'span', 'strong', 'sub', 'summary', 'sup',
+        'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul', 'button',
+        'svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+        'text', 'tspan', 'defs', 'marker', 'linearGradient', 'radialGradient', 'stop',
+        'clipPath', 'title', 'desc',
       ],
       ALLOWED_ATTR: [
         'href', 'title', 'alt', 'src', 'class', 'id', 'style', 'open', 'type', 'checked',
         'colspan', 'rowspan', 'align', 'valign', 'scope', 'target', 'rel',
         'data-wikilink', 'data-relpath', 'data-asset-src', 'data-asset-alt', 'data-katex',
         'data-mermaid-id', 'data-line-index', 'data-copy-code', 'data-heading', 'width',
+        'height', 'viewBox', 'xmlns', 'preserveAspectRatio', 'x', 'y', 'x1', 'y1', 'x2', 'y2',
+        'cx', 'cy', 'r', 'rx', 'ry', 'dx', 'dy', 'd', 'points', 'fill', 'fill-opacity',
+        'fill-rule', 'stroke', 'stroke-width', 'stroke-dasharray', 'stroke-dashoffset',
+        'stroke-linecap', 'stroke-linejoin', 'stroke-opacity', 'opacity', 'transform',
+        'text-anchor', 'dominant-baseline', 'font-size', 'font-weight', 'font-family',
+        'letter-spacing', 'marker-end', 'marker-start', 'markerWidth', 'markerHeight',
+        'refX', 'refY', 'orient', 'offset', 'stop-color', 'stop-opacity', 'clip-path',
+        'gradientUnits', 'role', 'aria-label',
       ],
-      FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'textarea', 'select'],
+      FORBID_TAGS: [
+        'script', 'iframe', 'object', 'embed', 'form', 'textarea', 'select', 'foreignObject',
+      ],
       FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
       ALLOW_DATA_ATTR: false,
     });
   }
-  // Node test fallback (no DOM window): strip script/iframe/handlers rigorously
+  // Node test fallback (no DOM window): strip script/iframe/foreignObject/handlers rigorously
   return dirty
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
     .replace(/<object[\s\S]*?<\/object>/gi, '')
     .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/\s(href|src)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '');
@@ -413,7 +427,17 @@ export function renderRichMarkdownHtml(
   if (!html) {
     // Footnote definition line rendering
     const fnDefMatch = /^\[\^([a-zA-Z0-9_-]+)\]:\s*(.+)$/.exec(raw.trim());
-    if (fnDefMatch) {
+    const trimmedRaw = raw.trim();
+    const visualTagMatch = /^<(div|figure|svg|section|details|table)(?=\s|>|\/)/i.exec(trimmedRaw);
+    const isWholeHtmlVisualBlock = Boolean(
+      visualTagMatch &&
+        (new RegExp(`</${visualTagMatch[1]}\\s*>$`, 'i').test(trimmedRaw) ||
+          (visualTagMatch[1].toLowerCase() === 'svg' && /\/\s*>$/.test(trimmedRaw)))
+    );
+
+    if (isWholeHtmlVisualBlock) {
+      html = trimmedRaw;
+    } else if (fnDefMatch) {
       const pre = protectCodeAndExtractObsidianSyntax(fnDefMatch[2], options, slots, mermaids);
       html = `<div class="ofm-fn-def"><span class="ofm-fn-num">[${escapeText(fnDefMatch[1])}]</span> ${mdEngine.renderInline(pre)}</div>`;
     } else {

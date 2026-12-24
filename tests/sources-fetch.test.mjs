@@ -457,7 +457,7 @@ describe('2 Three-Stage Prompt Blueprints & Full CRUD Lifecycle', () => {
     assert.deepEqual(ids, ['cross-insight', 'video-script']);
 
     const cross = getTemplate(config, 'cross-insight', 'v1.0');
-    assert.equal(cross.name, '多视角与行业拓展 · 跨领域视角拆解、行业延伸与落地迁移');
+    assert.equal(cross.name, '深度通俗解读 · 背景拆解、价值评估与产品/领域扩展');
     assert.ok(cross.precision);
     assert.ok(cross.summaryFocus);
     assert.ok(cross.searchDirections.length >= 2);

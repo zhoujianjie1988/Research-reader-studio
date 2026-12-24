@@ -206,6 +206,40 @@ function isSafeSvg(svg) {
   return typeof svg === 'string' && svg.trim().startsWith('<svg') && !/<script\b/i.test(svg);
 }
 
+function sanitizeInlineVisualHtml(rawHtml) {
+  let out = String(rawHtml || '').trim();
+  if (!out) return '';
+  // Remove active/dangerous container elements and their contents
+  out = out.replace(
+    /<(script|iframe|object|embed|form|textarea|select|style|link|meta|base|foreignObject)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+    ''
+  );
+  out = out.replace(
+    /<(script|iframe|object|embed|form|textarea|select|style|link|meta|base|foreignObject)\b[^>]*\/?>/gi,
+    ''
+  );
+  // Strip inline event handlers (onclick, onerror, onload, ...)
+  out = out.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  // Neutralize dangerous URL schemes in href / src / xlink:href / style
+  out = out.replace(
+    /\s+(href|src|xlink:href)\s*=\s*(["'])\s*(?:javascript|vbscript|data\s*:\s*text\/html):[\s\S]*?\2/gi,
+    ''
+  );
+  out = out.replace(/url\(\s*['"]?\s*(?:javascript|vbscript):[^)]*\)/gi, 'none');
+  out = out.replace(/expression\s*\([^)]*\)/gi, '');
+  // Ensure embedded <svg> scales cleanly on narrow mobile viewports
+  out = out.replace(/<svg\b([^>]*)>/gi, (_m, attrs) => {
+    if (/max-width\s*:/i.test(attrs)) return `<svg${attrs}>`;
+    const styleMatch = /\sstyle="([^"]*)"/i.exec(attrs);
+    if (styleMatch) {
+      const existing = styleMatch[1].replace(/;?\s*$/, ';');
+      return `<svg${attrs.replace(/\sstyle="[^"]*"/i, ` style="${existing}max-width:100%;height:auto;display:block;"`)}>`;
+    }
+    return `<svg${attrs} style="max-width:100%;height:auto;display:block;">`;
+  });
+  return out;
+}
+
 async function preRenderMermaidBlocks(markdown) {
   const blocks = extractMermaidBlocks(markdown);
   if (blocks.length === 0) return {};
@@ -605,6 +639,33 @@ function renderMarkdownBlocks(
       continue;
     }
 
+    // Safe inline HTML / SVG visual blocks (KPI cards, mechanism SVGs, comparison panels)
+    const visualOpenMatch = /^<(div|figure|svg|section|details|table)(?=\s|>|\/)/i.exec(trimmed);
+    if (visualOpenMatch) {
+      const tagName = visualOpenMatch[1].toLowerCase();
+      const openRe = new RegExp(`<${tagName}(?=\\s|>|\\/)[^>]*>`, 'gi');
+      const closeRe = new RegExp(`</${tagName}\\s*>`, 'gi');
+      const htmlLines = [];
+      let depth = 0;
+      while (i < lines.length) {
+        const curLine = lines[i];
+        htmlLines.push(curLine);
+        const opens = curLine.match(openRe) || [];
+        for (const tag of opens) {
+          if (!/\/\s*>$/.test(tag)) depth += 1;
+        }
+        const closes = curLine.match(closeRe) || [];
+        depth -= closes.length;
+        i += 1;
+        if (depth <= 0) break;
+      }
+      const cleanVisual = sanitizeInlineVisualHtml(htmlLines.join('\n'));
+      if (cleanVisual) {
+        out.push(`<div class="inline-visual-block">${cleanVisual}</div>`);
+      }
+      continue;
+    }
+
     // Lists & task checklists
     if (/^(\s*)(?:[-*+]|\d+\.)\s+/.test(line)) {
       const ordered = /^\s*\d+\.\s+/.test(line);
@@ -641,6 +702,7 @@ function renderMarkdownBlocks(
         /^>\s?/.test(nt) ||
         /^(-{3,}|\*{3,}|_{3,})$/.test(nt) ||
         /^(\s*)(?:[-*+]|\d+\.)\s+/.test(next) ||
+        /^<(?:div|figure|svg|section|details|table)(?=\s|>|\/)/i.test(nt) ||
         (next.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
       ) {
         break;
@@ -1312,6 +1374,17 @@ const SHARED_VISUAL_CSS = `
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
+  }
+  .inline-visual-block {
+    margin: 12px 0;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .inline-visual-block svg {
+    max-width: 100%;
+    height: auto;
+    display: block;
   }
   @media (max-width: 430px) {
     .cv-head, .cv-actions, .wb-section { padding: 12px; }
