@@ -3,6 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
 import { saveConfig } from '../src/core/index.mjs';
 
@@ -372,7 +373,7 @@ describe('MCP Server stdio end-to-end', () => {
         };
 
         const draft = await callTool('research_create_draft', {
-          title: `MCP 测试 (${mode})`,
+          title: `[${mode}] 写进 AGENTS.md 测试 (${mode}) #1`,
           body: '# MCP 测试\n\n## 1. 概述\n\n旧内容。\n',
           sources: [`https://arxiv.org/abs/2601.99999?mode=${mode}`],
           sourceType: 'paper',
@@ -380,14 +381,36 @@ describe('MCP Server stdio end-to-end', () => {
         });
         assert.equal(draft.isError, false);
         assert.equal(draft.data.ok, true);
+        assert.ok(draft.data.fileUrl.startsWith('file://'));
+        assert.equal(/\s|[()]|#/.test(draft.data.fileUrl), false);
+        assert.equal(fileURLToPath(draft.data.fileUrl), path.resolve(draft.data.filePath));
+        assert.ok(draft.data.markdownLink.includes(`(${draft.data.fileUrl})`));
+        assert.ok(draft.data.markdownLink.startsWith(`[\\[${mode}\\]`));
 
         const activeCtx = await callTool('research_get_active_context', {});
         assert.equal(activeCtx.isError, false);
         assert.equal(activeCtx.data.draftCount, 1);
         assert.equal(activeCtx.data.latestDraft.id, draft.data.id);
+        assert.equal(activeCtx.data.latestDraft.fileUrl, draft.data.fileUrl);
+        assert.equal(activeCtx.data.latestDraft.markdownLink, draft.data.markdownLink);
         assert.equal(activeCtx.data.activeContext.id, draft.data.id);
+        assert.equal(activeCtx.data.activeContext.fileUrl, draft.data.fileUrl);
+        assert.equal(activeCtx.data.activeContext.markdownLink, draft.data.markdownLink);
+        assert.equal(activeCtx.data.fileUrl, draft.data.fileUrl);
+        assert.equal(activeCtx.data.markdownLink, draft.data.markdownLink);
         assert.equal(activeCtx.data.staleCleared, false);
         assert.ok(activeCtx.data.defaultDir);
+
+        const listedArticles = await callTool('research_list_articles', { ingested: 'false' });
+        assert.equal(listedArticles.isError, false);
+        assert.equal(listedArticles.data.articles[0].fileUrl, draft.data.fileUrl);
+        assert.equal(listedArticles.data.articles[0].markdownLink, draft.data.markdownLink);
+
+        const fetchedArticle = await callTool('research_get_article', { id: draft.data.id });
+        assert.equal(fetchedArticle.isError, false);
+        assert.equal(fetchedArticle.data.fileUrl, draft.data.fileUrl);
+        assert.equal(fetchedArticle.data.markdownLink, draft.data.markdownLink);
+        assert.equal(fetchedArticle.data.article.fileUrl, draft.data.fileUrl);
 
         const noteAdded = await callTool('research_append_user_note', {
           id: draft.data.id,
@@ -396,6 +419,8 @@ describe('MCP Server stdio end-to-end', () => {
         });
         assert.equal(noteAdded.isError, false);
         assert.equal(noteAdded.data.ok, true);
+        assert.equal(noteAdded.data.fileUrl, draft.data.fileUrl);
+        assert.equal(noteAdded.data.markdownLink, draft.data.markdownLink);
 
         const mcpScratch = path.join(path.dirname(configPath), `scratch-${mode}`);
         const vis = await callTool('research_render_chat_visual', {
@@ -435,6 +460,10 @@ describe('MCP Server stdio end-to-end', () => {
         });
         assert.equal(ingested.isError, false);
         assert.equal(ingested.data.ok, true);
+        assert.ok(ingested.data.fileUrl.startsWith('file://'));
+        assert.equal(/\s|[()]|#/.test(ingested.data.fileUrl), false);
+        assert.equal(fileURLToPath(ingested.data.fileUrl), path.resolve(ingested.data.filePath));
+        assert.ok(ingested.data.markdownLink.endsWith(`(${ingested.data.fileUrl})`));
         assert.equal(ingested.data.article.reviewStatus, 'reviewed');
         assert.equal(ingested.data.article.readStatus, 'unread');
 
@@ -446,6 +475,8 @@ describe('MCP Server stdio end-to-end', () => {
         });
         assert.equal(status.isError, false);
         assert.equal(status.data.article.readStatus, 'read');
+        assert.equal(status.data.fileUrl, ingested.data.fileUrl);
+        assert.equal(status.data.markdownLink, ingested.data.markdownLink);
 
         const proposed = await callTool('research_propose_patch', {
           id: draft.data.id,
@@ -461,6 +492,8 @@ describe('MCP Server stdio end-to-end', () => {
           replacementSection: '新内容。',
         });
         assert.equal(applied.isError, false);
+        assert.equal(applied.data.fileUrl, ingested.data.fileUrl);
+        assert.equal(applied.data.markdownLink, ingested.data.markdownLink);
 
         const linted = await callTool('research_lint_markdown', { id: draft.data.id });
         assert.equal(linted.data.valid, true);

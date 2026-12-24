@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.2.1 — 2026-12-24
+
+彻底修复桌面端与手机端因文件名/路径含空格、内嵌 `.md`（如 `AGENTS.md`）、括号 `()`、`#`、引号等特殊字符导致的 `file://` 文档链接失效与桥接/预览边界问题。
+
+### Fixes
+- **确定性 `toFileUrl()` 与 `buildMarkdownFileLink()` 辅助函数（`src/core/file_url.mjs`）**：
+  - 基于 Node `pathToFileURL(path.resolve(absPath)).href` 并额外转义 `(` → `%28`、`)` → `%29`，零原始空格/括号/未转义 `#`、`?`、`%`，可经 `fileURLToPath` 无损往返还原；`buildMarkdownFileLink` 安全转义链接文本中的 `\`、`[`、`]`。
+  - 所有核心文章记录（`ArticleRecord`）、`activeContext` / `latestDraft` 以及 MCP / CLI 顶层返回（`research_create_draft`、`research_ingest_article`、`research_get_article`、`research_list_articles`、`research_get_active_context`、`research_apply_patch`、`research_set_status`、`research_append_user_note`）统一附带 `fileUrl` 与 `markdownLink`，且保持面板严格 JSON（零 `undefined`）。
+- **特殊文件名桌面/手机端边界加固**：
+  - 修复 `src/core/editor_bridge.mjs`（`sanitizeStem`）、`src/core/library.mjs`、`src/core/ingest.mjs` 与 `src/worker.ts` 中对含内嵌 `.md` 标题/文件名的扩展名剥离逻辑，统一仅剥离末尾 `/\.md$/i`，彻底消除 `AGENTS.md` 等内嵌后缀导致的标题截断。
+  - 加固 `src/core/chat_visual.mjs` 手机端内联渲染卡与 `src/workbench/main.ts`：支持转义方括号链接、含括号 URL、指令标题反斜杠与 UTF-16 代理对安全截断，以及 iOS WebView 剪贴板复制选区增强。
+- **提示词与 Skills 规范同步**：
+  - 更新 `bot/SOUL.md`、`skills/research-ingest/SKILL.md` 与 `skills/research-batch/SKILL.md`，明确要求输出「桌面端文档入口」时优先直接使用工具返回的 `markdownLink` 或 `fileUrl`，手工拼接时必须将空格编码为 `%20`、括号编码为 `%28`/`%29`。
+
 ## v1.2.0 — 2026-12-23
 
 全面升级为 **「工作目录与文件同步」** 架构，实现文档库与 Obsidian 强绑定解耦、云端增量文件同步（非备份）、检索源本地只读路径细化，以及桌面端与手机端入库交互、工作区桥接与排版体验全面对齐。

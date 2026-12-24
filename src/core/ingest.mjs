@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { assertWithinRoot, createVaultDir, normalizeRelDir, toggleScanDir } from './config.mjs';
+import { buildMarkdownFileLink, toFileUrl } from './file_url.mjs';
 import { computeBodyHash, splitFrontmatter, updateFrontmatterLossless, parseYamlFlat } from './frontmatter.mjs';
 import {
   READ_STATUSES,
@@ -350,7 +351,7 @@ export function createDraft(config, payload = {}) {
 
   const content = updateFrontmatterLossless(finalBody, fmUpdates);
   let filePath;
-  if (matchedDraft && sanitizeFileName(title) === path.basename(matchedDraft.filePath, '.md')) {
+  if (matchedDraft && sanitizeFileName(title) === path.basename(matchedDraft.filePath).replace(/\.md$/i, '')) {
     filePath = matchedDraft.filePath;
   } else {
     filePath = resolveUniqueMdPath(draftsDir, title, id);
@@ -363,10 +364,14 @@ export function createDraft(config, payload = {}) {
   }
 
   const article = getArticleById(config, id, { includeBody: false, includeArchived: false });
+  const fileUrl = article?.fileUrl || toFileUrl(filePath);
+  const markdownLink = article?.markdownLink || buildMarkdownFileLink(title, filePath);
   return {
     ok: true,
     id,
     filePath,
+    fileUrl,
+    markdownLink,
     attachmentCount: attResult.copiedCount,
     updatedExistingDraft,
     replacedOldPath,
@@ -580,10 +585,14 @@ export function ingestArticle(config, payload = {}) {
   }
 
   const article = getArticleById(effectiveConfig, id, { includeBody: false, includeArchived: false });
+  const fileUrl = article?.fileUrl || toFileUrl(destPath);
+  const markdownLink = article?.markdownLink || buildMarkdownFileLink(title, destPath);
   return {
     ok: true,
     id,
     filePath: destPath,
+    fileUrl,
+    markdownLink,
     relPath: path.relative(vaultRoot, destPath).split(path.sep).join('/'),
     targetDir,
     attachmentMode,
@@ -637,6 +646,8 @@ export function setArticleStatus(config, { id, readStatus, reviewStatus, botChat
     ok: true,
     id,
     filePath: article.filePath,
+    fileUrl: updated?.fileUrl || toFileUrl(article.filePath),
+    markdownLink: updated?.markdownLink || buildMarkdownFileLink(updated?.title || article.title, article.filePath),
     article: updated,
   };
 }
@@ -685,6 +696,8 @@ export function saveUserDirectEdit(config, { id, body } = {}) {
     ok: true,
     id: article.id,
     filePath: article.filePath,
+    fileUrl: updated?.fileUrl || toFileUrl(article.filePath),
+    markdownLink: updated?.markdownLink || buildMarkdownFileLink(updated?.title || article.title, article.filePath),
     lastAgentHash: nextHash,
     article: updated,
   };
@@ -709,8 +722,8 @@ export function archiveArticle(config, { id } = {}) {
   fs.mkdirSync(archiveDir, { recursive: true });
 
   const baseName = path.basename(article.filePath);
-  const ext = path.extname(baseName);
-  const stem = path.basename(baseName, ext);
+  const ext = /\.md$/i.test(baseName) ? baseName.slice(-3) : path.extname(baseName);
+  const stem = ext ? baseName.slice(0, -ext.length) : baseName;
   let destPath = path.join(archiveDir, baseName);
   if (fs.existsSync(destPath)) {
     const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
@@ -733,6 +746,8 @@ export function archiveArticle(config, { id } = {}) {
     id,
     oldPath: article.filePath,
     filePath: destPath,
+    fileUrl: updated?.fileUrl || toFileUrl(destPath),
+    markdownLink: updated?.markdownLink || buildMarkdownFileLink(updated?.title || article.title, destPath),
     archived: true,
     article: updated,
   };
@@ -790,6 +805,8 @@ export function renameDraft(config, { id, newTitle } = {}) {
     id,
     oldPath: article.filePath,
     filePath: destPath,
+    fileUrl: updated?.fileUrl || toFileUrl(destPath),
+    markdownLink: updated?.markdownLink || buildMarkdownFileLink(cleanTitle, destPath),
     title: cleanTitle,
     article: updated,
   };

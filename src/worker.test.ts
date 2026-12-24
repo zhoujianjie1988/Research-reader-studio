@@ -1,14 +1,19 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing';
 import {
+  buildMarkdownFileLink,
   createDraft,
   getArticleById,
   loadConfig,
+  renderChatVisualHtml,
+  renderWorkbenchVisualHtml,
   splitFrontmatter,
   syncBridgeToSource,
   syncSourceToBridge,
+  toFileUrl,
 } from './core/index.mjs';
 import * as workerModule from './worker';
 
@@ -1062,6 +1067,145 @@ test('worker editor.openTarget prefers focused folder workspace (e.g. Bot chat) 
   assert.equal(s2b.ok, true);
   assert.equal(s2b.updatedCount, 1);
   assert.ok(fs.readFileSync(openRes.path, 'utf8').includes('VAULT_TO_BOT_BRIDGE_EDIT'));
+
+  assert.deepEqual(activeWorker.refusals, []);
+});
+
+test('worker handles special filenames with spaces, embedded .md, parens, quotes, and # with strict JSON and valid fileUrls', async () => {
+  const { config, host, vaultRoot } = setupSandbox();
+  const botFolderDir = path.join(tmpRoot, 'special-bot');
+  fs.mkdirSync(botFolderDir, { recursive: true });
+
+  const specialFile = path.join(botFolderDir, '写进 AGENTS.md 为何仍会违规：测试 (v1) #1.md');
+  const encodedUrl = toFileUrl(specialFile);
+  assert.ok(encodedUrl.startsWith('file://'));
+  assert.equal(/\s|[()]|#/.test(encodedUrl), false);
+  assert.equal(fileURLToPath(encodedUrl), path.resolve(specialFile));
+
+  const mdLink = buildMarkdownFileLink('[v1] 写进 AGENTS.md (测试) #1', specialFile);
+  assert.equal(mdLink, `[\\[v1\\] 写进 AGENTS.md (测试) #1](${encodedUrl})`);
+
+  const specialTitle = '写进 AGENTS.md 为何仍会违规："规则" (v1) #1';
+  const specialDraft = createDraft(config, {
+    title: specialTitle,
+    body: `# ${specialTitle}\n\n## 1. 结论\n\n含 \`AGENTS.md\` 与 [\\[来源\\]](https://example.com/a_(b))。\n`,
+    sources: ['https://example.com/agents-md-worker-test'],
+    sourceType: 'blog',
+    templateId: 'paper-deep',
+  });
+  assert.equal(specialDraft.ok, true);
+  assert.ok(specialDraft.fileUrl && specialDraft.fileUrl.startsWith('file://'));
+  assert.equal(/\s|[()]|#/.test(specialDraft.fileUrl), false);
+  assert.ok(specialDraft.markdownLink && specialDraft.markdownLink.endsWith(`(${specialDraft.fileUrl})`));
+
+  const draftsDir = path.join(tmpRoot, 'drafts');
+  const templatesDir = path.join(tmpRoot, 'templates');
+  const focusedHost = mockHost({
+    settings: {
+      vaultRoot,
+      defaultDir: 'orca_文章解读',
+      scanDirs: 'orca_文章解读',
+      draftsDir,
+      templatesDir,
+      inboxPath: path.join(draftsDir, 'inbox.json'),
+      attachmentMode: 'relative',
+      defaultTemplate: 'paper-deep',
+      defaultAgent: 'codex',
+    },
+    storage: {
+      skipExternalOpen: true,
+    },
+    results: {
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'ws_special_bot',
+            kind: 'folder',
+            name: 'bot',
+            path: botFolderDir,
+            branch: null,
+            hostId: 'local',
+          },
+        ],
+        truncated: false,
+      },
+      'workspace.readContext': {
+        workspaceId: 'ws_special_bot',
+        branch: '',
+        displayName: 'bot',
+        terminals: [],
+      },
+    },
+  });
+
+  activeWorker = await mountWorker(workerModule, { host: focusedHost });
+
+  const assertNoUndefined = (val: unknown, label: string): void => {
+    if (val === undefined) throw new Error(`Found undefined in ${label}`);
+    if (Array.isArray(val)) {
+      val.forEach((v, idx) => assertNoUndefined(v, `${label}[${idx}]`));
+    } else if (val && typeof val === 'object') {
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        if (v === undefined) throw new Error(`Found undefined key ${label}.${k}`);
+        assertNoUndefined(v, `${label}.${k}`);
+      }
+    }
+  };
+
+  const ingestRes = await activeWorker.request('article.ingest', {
+    draftId: specialDraft.id,
+    targetDir: 'orca_文章解读',
+  });
+  assertNoUndefined(ingestRes, 'article.ingest');
+  assert.equal(ingestRes.ok, true);
+  assert.ok(ingestRes.filePath && fs.existsSync(ingestRes.filePath));
+  assert.ok(ingestRes.fileUrl && ingestRes.fileUrl.startsWith('file://'));
+  assert.equal(/\s|[()]|#/.test(ingestRes.fileUrl), false);
+  assert.equal(fileURLToPath(ingestRes.fileUrl), path.resolve(ingestRes.filePath));
+  assert.ok(ingestRes.markdownLink && ingestRes.markdownLink.endsWith(`(${ingestRes.fileUrl})`));
+
+  const openRes = await activeWorker.request('editor.openTarget', {
+    kind: 'article',
+    id: specialDraft.id,
+  });
+  assertNoUndefined(openRes, 'editor.openTarget');
+  assert.equal(openRes.ok, true);
+  assert.equal(openRes.bridged, true);
+  assert.ok(openRes.path && path.basename(openRes.path).includes('AGENTS.md'));
+  assert.equal(openRes.fileUrl, ingestRes.fileUrl);
+
+  const rawText = fs.readFileSync(openRes.path, 'utf8');
+  const ctxRes = await activeWorker.request('editor.resolveContext', { rawText });
+  assertNoUndefined(ctxRes, 'editor.resolveContext');
+  assert.equal(ctxRes.ok, true);
+  assert.equal(ctxRes.kind, 'article');
+  assert.equal(ctxRes.article?.fileUrl, ingestRes.fileUrl);
+
+  const obsRes = await activeWorker.request('article.openInObsidian', { id: specialDraft.id });
+  assertNoUndefined(obsRes, 'article.openInObsidian');
+  assert.equal(obsRes.ok, true);
+  assert.ok(obsRes.uri.startsWith('obsidian://open?path='));
+  assert.ok(obsRes.uri.includes('AGENTS.md'));
+
+  // Mobile visual HTML safely renders special characters
+  const artHtml = renderChatVisualHtml({
+    title: specialTitle,
+    kind: 'article',
+    ingested: true,
+    body: splitFrontmatter(rawText).body,
+    defaultDir: 'orca_文章解读',
+    storageDir: 'orca_文章解读',
+  });
+  assert.ok(artHtml.includes('&quot;规则&quot;'));
+  assert.ok(artHtml.includes('AGENTS.md'));
+
+  const wbHtml = renderWorkbenchVisualHtml({
+    recentIngested: ingestRes.article ? [ingestRes.article] : [],
+    defaultDir: 'orca_文章解读',
+    vaultRoot,
+  });
+  assert.ok(wbHtml.includes('&quot;规则&quot;'));
+  assert.ok(wbHtml.includes('AGENTS.md'));
 
   assert.deepEqual(activeWorker.refusals, []);
 });

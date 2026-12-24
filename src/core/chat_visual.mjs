@@ -279,8 +279,13 @@ function renderInline(rawText, { katexRender = null } = {}) {
 
   // Image markdown ![alt](src) -> clean filename chip (no external requests / base64)
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt, src) => {
-    const name = path.basename(String(src).split('?')[0]) || String(alt || 'image');
-    const label = alt ? `${alt} · ${name}` : name;
+    let rawName = path.basename(String(src).split('?')[0]) || String(alt || 'image');
+    try {
+      rawName = decodeURIComponent(rawName);
+    } catch {
+      // keep rawName if malformed percent-encoding
+    }
+    const label = alt ? `${alt} · ${rawName}` : rawName;
     return stash(`<span class="img-chip">🖼 ${escapeHtml(label)}</span>`);
   });
 
@@ -290,8 +295,9 @@ function renderInline(rawText, { katexRender = null } = {}) {
     return stash(`<span class="img-chip">🖼 ${escapeHtml(name)}</span>`);
   });
 
-  // Markdown links [text](url)
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label, rawUrl) => {
+  // Markdown links [text](url) — supports escaped brackets in label & single-level balanced parens in URL
+  s = s.replace(/\[((?:\\.|[^\]])+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_m, rawLabel, rawUrl) => {
+    const label = rawLabel.replace(/\\([\\[\]])/g, '$1');
     const safeUrl = sanitizeHref(rawUrl);
     if (!safeUrl) return escapeHtml(label);
     return stash(
@@ -1378,7 +1384,9 @@ const SHARED_VISUAL_SCRIPT = `<script id="rr-cv-script">
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
+      ta.focus();
       ta.select();
+      try { ta.setSelectionRange(0, cmd.length); } catch (e) {}
       var ok = document.execCommand('copy');
       document.body.removeChild(ta);
       return Boolean(ok);
@@ -1887,11 +1895,19 @@ function makeVisualSlug(raw, fallback = 'note') {
 }
 
 function sanitizeDirectiveTitle(raw) {
-  return String(raw || '研读预览')
-    .replace(/["\r\n{}]+/g, ' ')
+  let out = String(raw || '研读预览')
+    .replace(/[\\"\r\n{}]+/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 60);
+    .trim();
+  if (out.length > 60) {
+    out = out.slice(0, 60);
+    const lastCode = out.charCodeAt(out.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      out = out.slice(0, -1);
+    }
+    out = out.trim();
+  }
+  return out || '研读预览';
 }
 
 export async function writeChatVisualFile(config, payload = {}) {
@@ -2013,7 +2029,9 @@ export async function writeChatVisualFile(config, payload = {}) {
     ingested = kind === 'article' ? Boolean(rf.article?.ingested) : undefined;
     storageDir = kind === 'article' ? rf.article?.storageDir || '' : '';
     targetId = rf.article?.id || rf.relPath;
-    displayTitle = payload.title ? String(payload.title).trim() : rf.title || path.basename(rf.relPath);
+    displayTitle = payload.title
+      ? String(payload.title).trim()
+      : rf.title || path.basename(rf.relPath).replace(/\.md$/i, '');
     subtitle = rf.relPath;
     badges =
       kind === 'article' && rf.article

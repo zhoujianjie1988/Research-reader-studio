@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { resolveSectionHeadingByCode } from './chat_visual.mjs';
 import { assertWithinRoot } from './config.mjs';
+import { buildMarkdownFileLink, toFileUrl } from './file_url.mjs';
 import { computeBodyHash, splitFrontmatter, updateFrontmatterLossless } from './frontmatter.mjs';
 import { atomicWriteFile, ensureUserNotesSection } from './ingest.mjs';
 import { getArticleById } from './library.mjs';
@@ -772,6 +773,8 @@ export function applyLocalPatch(
     ok: true,
     id: article.id,
     filePath: article.filePath,
+    fileUrl: article.fileUrl || toFileUrl(article.filePath),
+    markdownLink: article.markdownLink || buildMarkdownFileLink(article.title, article.filePath),
     lastAgentHash: proposal.proposedHash,
     diff: proposal.diff,
     summary: proposal.summary,
@@ -862,6 +865,8 @@ export function appendUserNote(config, { id, noteText, quote = '' } = {}) {
     ok: true,
     id: article.id,
     filePath: article.filePath,
+    fileUrl: article.fileUrl || toFileUrl(article.filePath),
+    markdownLink: article.markdownLink || buildMarkdownFileLink(article.title, article.filePath),
     appendedLine,
     lastAgentHash: nextHash,
     message: '已无损追加到「个人批注与追问」保护区',

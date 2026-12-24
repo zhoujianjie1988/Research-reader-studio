@@ -460,7 +460,7 @@ function removePopover(): void {
 }
 
 function appendInline(parent: HTMLElement, text: string): void {
-  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\))/g;
+  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\[\[[^\]]+\]\]|\[(?:\\.|[^\]])+\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(text)) !== null) {
@@ -475,17 +475,19 @@ function appendInline(parent: HTMLElement, text: string): void {
     } else if (token.startsWith('[[') && token.endsWith(']]')) {
       parent.appendChild(el('span', 'md-wikilink', token));
     } else if (token.startsWith('[')) {
-      const m = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
-      if (m && (/^https?:\/\//i.test(m[2].trim()) || /^mailto:/i.test(m[2].trim()))) {
-        const a = el('a', 'md-link', m[1]);
-        a.href = m[2].trim();
+      const m = token.match(/^\[((?:\\.|[^\]])+)\]\((.+)\)$/);
+      const label = m ? m[1].replace(/\\([\\[\]])/g, '$1') : token;
+      const rawUrl = m ? m[2].trim() : '';
+      if (m && (/^https?:\/\//i.test(rawUrl) || /^mailto:/i.test(rawUrl))) {
+        const a = el('a', 'md-link', label);
+        a.href = rawUrl;
         a.addEventListener('click', (ev) => {
           ev.preventDefault();
-          void orca.shell?.openExternal(m[2].trim());
+          void orca.shell?.openExternal(rawUrl);
         });
         parent.appendChild(a);
       } else {
-        parent.appendChild(el('span', 'md-wikilink', m ? m[1] : token));
+        parent.appendChild(el('span', 'md-wikilink', label));
       }
     }
     lastIndex = match.index + token.length;

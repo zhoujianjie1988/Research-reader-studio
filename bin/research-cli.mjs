@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   archiveArticle,
+  buildMarkdownFileLink,
   clearActiveEditorContext,
   applyLocalPatch,
   applyTemplateProposal,
@@ -58,6 +59,7 @@ import {
   setUserSecret,
   testSourceConnectivity,
   testSyncConnection,
+  toFileUrl,
   toggleWritableDir,
   updateInboxItem,
   updateResearchSettings,
@@ -547,6 +549,7 @@ async function main() {
     result = {
       ok: true,
       activeContext,
+      ...(activeContext?.fileUrl ? { fileUrl: activeContext.fileUrl, markdownLink: activeContext.markdownLink } : {}),
       staleCleared,
       ...(staleReason ? { staleReason } : {}),
       draftCount: drafts.length,
@@ -554,6 +557,9 @@ async function main() {
         ? {
             id: firstDraft.id,
             title: firstDraft.title,
+            filePath: firstDraft.filePath || '',
+            fileUrl: firstDraft.fileUrl || toFileUrl(firstDraft.filePath),
+            markdownLink: firstDraft.markdownLink || buildMarkdownFileLink(firstDraft.title, firstDraft.filePath),
             relPath: firstDraft.relPath || '',
             templateId: firstDraft.templateId || '',
             templateVersion: firstDraft.templateVersion || '',

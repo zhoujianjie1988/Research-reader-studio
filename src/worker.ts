@@ -71,6 +71,7 @@ import {
   syncSourceToBridge,
   testSourceConnectivity,
   testSyncConnection,
+  toFileUrl,
   toggleScanDir,
   toggleWritableDir,
   updateBridgeMappingSource,
@@ -286,7 +287,7 @@ async function openTargetInCenterEditor(
     try {
       const vf = readVaultFile(config, rawRel, { maxChars: 1000 });
       sourcePath = vf.filePath;
-      title = vf.title || path.basename(vf.filePath, '.md');
+      title = vf.title || path.basename(vf.filePath).replace(/\.md$/i, '');
       relPath = vf.relPath;
     } catch (err) {
       return { ok: false, mode: 'none', message: errorMessage(err) };
@@ -372,12 +373,15 @@ async function openTargetInCenterEditor(
     filePath: sourcePath,
   });
 
+  const fileUrl = toFileUrl(sourcePath);
+
   if (await shouldSkipSystemOpen(orca)) {
     return {
       ok: true,
       mode: 'skipped',
       path: openPath,
       sourcePath,
+      fileUrl,
       bridged,
       message: `test-mode: skipped open (${path.basename(openPath)})`,
     };
@@ -397,6 +401,7 @@ async function openTargetInCenterEditor(
       mode: 'custom-editor',
       path: openPath,
       sourcePath,
+      fileUrl,
       bridged,
       message: bridged
         ? `已在中间「研读审阅」打开《${title}》（双向同步原文件，不切走当前对话）`
@@ -422,6 +427,7 @@ async function openTargetInCenterEditor(
         mode: 'editor',
         path: openPath,
         sourcePath,
+        fileUrl,
         bridged,
         message: `已在 Orca 编辑器打开《${title}》`,
       };
@@ -438,6 +444,7 @@ async function openTargetInCenterEditor(
     mode: openRes.launched ? 'system' : 'none',
     path: sourcePath,
     sourcePath,
+    fileUrl,
     bridged: false,
     message: openRes.launched
       ? input.kind === 'template'
@@ -1574,6 +1581,8 @@ export default function activate(orca: OrcaWorkerApi): void {
           message: res.message,
           article: res.article,
           filePath: res.filePath,
+          fileUrl: res.fileUrl,
+          markdownLink: res.markdownLink,
           existing: res.existing,
         };
       } catch (err) {

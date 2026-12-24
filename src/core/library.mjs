@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { assertWithinRoot, normalizeRelDir } from './config.mjs';
+import { buildMarkdownFileLink, toFileUrl } from './file_url.mjs';
 import { computeBodyHash, parseYamlFlat, splitFrontmatter } from './frontmatter.mjs';
 
 export const READ_STATUSES = ['unread', 'reading', 'read'];
@@ -80,7 +81,7 @@ function getCachedVaultFileMeta(filePath, realPath, stat) {
     return {
       mtimeMs: stat.mtimeMs,
       sizeBytes: stat.size,
-      title: path.basename(filePath, path.extname(filePath)),
+      title: path.basename(filePath).replace(/\.md$/i, ''),
       hasFrontmatter: false,
       isManagedByFm: false,
       fmId: '',
@@ -159,7 +160,7 @@ export function extractTitleFromBody(body, filePath) {
       return h1Match[1].trim();
     }
   }
-  return filePath ? path.basename(filePath, path.extname(filePath)) : 'untitled';
+  return filePath ? path.basename(filePath).replace(/\.md$/i, '') : 'untitled';
 }
 
 function toStringArray(value) {
@@ -248,10 +249,15 @@ function buildRecord(filePath, { storageDir, relPath, isDraft, isArchivedDir }) 
       ? fm.updated_at.trim()
       : stat.mtime.toISOString();
 
+  const fileUrl = toFileUrl(filePath);
+  const markdownLink = buildMarkdownFileLink(title, filePath);
+
   return {
     record: {
       id,
       filePath,
+      fileUrl,
+      markdownLink,
       relPath,
       storageDir,
       isDraft: Boolean(isDraft),

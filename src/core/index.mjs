@@ -55,6 +55,11 @@ export {
 } from './frontmatter.mjs';
 
 export {
+  toFileUrl,
+  buildMarkdownFileLink,
+} from './file_url.mjs';
+
+export {
   READ_STATUSES,
   REVIEW_STATUSES,
   SOURCE_TYPES,

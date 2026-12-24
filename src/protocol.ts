@@ -140,6 +140,8 @@ export interface IngestOutput {
   message?: string;
   article?: ArticleRecord | null;
   filePath?: string;
+  fileUrl?: string;
+  markdownLink?: string;
   existing?: ArticleRecord;
 }
 
@@ -908,6 +910,7 @@ export interface EditorOpenTargetOutput {
   mode: 'custom-editor' | 'editor' | 'system' | 'skipped' | 'none';
   path?: string;
   sourcePath?: string;
+  fileUrl?: string;
   bridged?: boolean;
   message: string;
 }

@@ -193,6 +193,8 @@ export interface FrontmatterSplit {
 export interface ArticleRecord {
   id: string;
   filePath: string;
+  fileUrl: string;
+  markdownLink: string;
   relPath: string;
   storageDir: string;
   isDraft: boolean;
@@ -349,6 +351,8 @@ export interface PendingPatchProposal {
 export interface PatchProposal extends OperationResult {
   id?: string;
   filePath?: string;
+  fileUrl?: string;
+  markdownLink?: string;
   baselineHash?: string;
   currentHash?: string;
   proposedHash?: string;
@@ -622,6 +626,8 @@ export function searchVaultFiles(
 ): { ok: true; query: string; matches: VaultSearchMatch[] };
 
 export function generateArticleId(date?: Date): string;
+export function toFileUrl(absPath: string): string;
+export function buildMarkdownFileLink(title: string, absPath: string): string;
 export function computeSourceFingerprint(sources: string[] | string, title?: string): string;
 export function sanitizeFileName(title: string): string;
 export function atomicWriteFile(filePath: string, content: string): string;
@@ -632,6 +638,8 @@ export function createDraft(
 ): OperationResult & {
   id?: string;
   filePath?: string;
+  fileUrl?: string;
+  markdownLink?: string;
   attachmentCount?: number;
   updatedExistingDraft?: boolean;
   replacedOldPath?: string | null;
@@ -644,6 +652,8 @@ export function ingestArticle(
 ): OperationResult & {
   id?: string;
   filePath?: string;
+  fileUrl?: string;
+  markdownLink?: string;
   relPath?: string;
   targetDir?: string;
   attachmentMode?: AttachmentMode;
@@ -656,7 +666,7 @@ export function ingestArticle(
 export function saveUserDirectEdit(
   config: ResearchConfig,
   payload: { id: string; body: string }
-): OperationResult & { id?: string; filePath?: string; lastAgentHash?: string; article?: ArticleRecord | null };
+): OperationResult & { id?: string; filePath?: string; fileUrl?: string; markdownLink?: string; lastAgentHash?: string; article?: ArticleRecord | null };
 export function setArticleStatus(
   config: ResearchConfig,
   payload: {
@@ -666,7 +676,7 @@ export function setArticleStatus(
     botChatId?: string;
     tags?: string[];
   }
-): OperationResult & { id?: string; filePath?: string; article?: ArticleRecord | null };
+): OperationResult & { id?: string; filePath?: string; fileUrl?: string; markdownLink?: string; article?: ArticleRecord | null };
 export function archiveArticle(
   config: ResearchConfig,
   payload: { id: string }
@@ -674,6 +684,8 @@ export function archiveArticle(
   id?: string;
   oldPath?: string;
   filePath?: string;
+  fileUrl?: string;
+  markdownLink?: string;
   archived?: boolean;
   article?: ArticleRecord | null;
 };
@@ -684,6 +696,8 @@ export function renameDraft(
   id?: string;
   oldPath?: string;
   filePath?: string;
+  fileUrl?: string;
+  markdownLink?: string;
   title?: string;
   article?: ArticleRecord | null;
 };
@@ -875,6 +889,8 @@ export interface ActiveEditorContext {
   templateVersion?: string;
   title?: string;
   filePath?: string;
+  fileUrl?: string;
+  markdownLink?: string;
   updatedAt?: string;
   ingested?: boolean;
   readStatus?: ReadStatus;
@@ -1218,6 +1234,8 @@ export function appendUserNote(
   message?: string;
   id?: string;
   filePath?: string;
+  fileUrl?: string;
+  markdownLink?: string;
   appendedLine?: string;
   lastAgentHash?: string;
 };

@@ -8,6 +8,7 @@ import {
   applyTemplateProposal,
   appendUserNote,
   archiveArticle,
+  buildMarkdownFileLink,
   clearActiveEditorContext,
   createDraft,
   createTemplate,
@@ -55,6 +56,7 @@ import {
   setTemplateStatus,
   testSourceConnectivity,
   testSyncConnection,
+  toFileUrl,
   toggleWritableDir,
   updateResearchSettings,
   updateTemplate,
@@ -768,7 +770,12 @@ export function handleToolCall(name, args = {}, options = {}) {
       if (!article) {
         return { ok: false, code: 'ARTICLE_NOT_FOUND', message: `Article not found: ${args.id}` };
       }
-      return { ok: true, article };
+      return {
+        ok: true,
+        fileUrl: article.fileUrl,
+        markdownLink: article.markdownLink,
+        article,
+      };
     }
     case 'research_create_draft': {
       const res = createDraft(config, args);
@@ -1033,6 +1040,9 @@ export function handleToolCall(name, args = {}, options = {}) {
         ? {
             id: firstDraft.id,
             title: firstDraft.title,
+            filePath: firstDraft.filePath || '',
+            fileUrl: firstDraft.fileUrl || toFileUrl(firstDraft.filePath),
+            markdownLink: firstDraft.markdownLink || buildMarkdownFileLink(firstDraft.title, firstDraft.filePath),
             relPath: firstDraft.relPath || '',
             templateId: firstDraft.templateId || '',
             templateVersion: firstDraft.templateVersion || '',
@@ -1045,6 +1055,7 @@ export function handleToolCall(name, args = {}, options = {}) {
       return {
         ok: true,
         activeContext: ctx,
+        ...(ctx?.fileUrl ? { fileUrl: ctx.fileUrl, markdownLink: ctx.markdownLink } : {}),
         staleCleared,
         ...(staleReason ? { staleReason } : {}),
         draftCount: drafts.length,

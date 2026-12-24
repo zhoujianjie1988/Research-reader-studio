@@ -12,12 +12,19 @@ function sha256(text) {
 }
 
 function sanitizeStem(raw) {
-  const stem = path
-    .basename(String(raw || 'document'), path.extname(String(raw || '')))
+  const base = path.basename(String(raw || 'document')).replace(/\.md$/i, '');
+  let stem = base
     .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 48);
+    .trim();
+  if (stem.length > 48) {
+    stem = stem.slice(0, 48);
+    const lastCode = stem.charCodeAt(stem.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      stem = stem.slice(0, -1);
+    }
+  }
+  stem = stem.replace(/^[.\s]+|[.\s]+$/g, '');
   return stem || 'document';
 }
 

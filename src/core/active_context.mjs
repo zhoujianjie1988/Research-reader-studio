@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expandHomePath, getUserConfigDir } from './config.mjs';
+import { buildMarkdownFileLink, toFileUrl } from './file_url.mjs';
 import { getArticleById } from './library.mjs';
 import { getTemplate } from './templates.mjs';
 
@@ -90,6 +91,8 @@ export function resolveValidActiveContext(config, options = {}) {
           id: art.id,
           title: art.title,
           filePath: art.filePath,
+          fileUrl: art.fileUrl || toFileUrl(art.filePath),
+          markdownLink: art.markdownLink || buildMarkdownFileLink(art.title, art.filePath),
           relPath: art.relPath || '',
           templateId: art.templateId || ctx.templateId || '',
           templateVersion: art.templateVersion || ctx.templateVersion || '',
@@ -110,7 +113,14 @@ export function resolveValidActiveContext(config, options = {}) {
 
   if (ctx.kind === 'vault-note') {
     if (ctx.filePath && fs.existsSync(ctx.filePath)) {
-      return { activeContext: ctx, staleCleared: false };
+      return {
+        activeContext: {
+          ...ctx,
+          fileUrl: toFileUrl(ctx.filePath),
+          markdownLink: buildMarkdownFileLink(ctx.title, ctx.filePath),
+        },
+        staleCleared: false,
+      };
     }
     if (shouldClear) clearActiveEditorContext(options);
     return {
@@ -122,7 +132,14 @@ export function resolveValidActiveContext(config, options = {}) {
 
   if (ctx.kind === 'template') {
     if (ctx.templateId && getTemplate(config, ctx.templateId, ctx.templateVersion || undefined)) {
-      return { activeContext: ctx, staleCleared: false };
+      const enriched = ctx.filePath
+        ? {
+            ...ctx,
+            fileUrl: toFileUrl(ctx.filePath),
+            markdownLink: buildMarkdownFileLink(ctx.title, ctx.filePath),
+          }
+        : ctx;
+      return { activeContext: enriched, staleCleared: false };
     }
     if (shouldClear) clearActiveEditorContext(options);
     return {
@@ -132,5 +149,12 @@ export function resolveValidActiveContext(config, options = {}) {
     };
   }
 
-  return { activeContext: ctx, staleCleared: false };
+  const enriched = ctx.filePath
+    ? {
+        ...ctx,
+        fileUrl: toFileUrl(ctx.filePath),
+        markdownLink: buildMarkdownFileLink(ctx.title, ctx.filePath),
+      }
+    : ctx;
+  return { activeContext: enriched, staleCleared: false };
 }

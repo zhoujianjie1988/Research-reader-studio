@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
 import {
   adoptVaultFile,
@@ -11,6 +12,7 @@ import {
   applyTemplateProposal,
   archiveArticle,
   assertWithinRoot,
+  buildMarkdownFileLink,
   clearActiveEditorContext,
   computeBodyHash,
   createDraft,
@@ -51,6 +53,7 @@ import {
   resolveValidActiveContext,
   saveActiveEditorContext,
   setRequireConfirmOnWrite,
+  toFileUrl,
   toggleWritableDir,
   validateSyncTarget,
   saveConfig,
@@ -1410,5 +1413,154 @@ describe('lint, templates, and inbox', () => {
     assert.deepEqual(scope.readOnlyDirs, ['work']);
     assert.ok(scope.availableSubdirs.includes('work'));
     assert.ok(scope.availableSubdirs.includes('行业调研'));
+  });
+
+  it('encodes file:// URLs safely and handles spaces, embedded .md, parens, quotes, and # across core, bridge, and mobile visuals', async () => {
+    const { root, config, vaultRoot } = makeSandbox();
+    const specialFileName = '写进 AGENTS.md 为何仍会违规：测试 (v1) #1.md';
+    const specialAbsPath = path.join(root, 'dir with spaces (a)', specialFileName);
+
+    // 1. toFileUrl & buildMarkdownFileLink
+    const url = toFileUrl(specialAbsPath);
+    assert.ok(url.startsWith('file://'));
+    assert.equal(/\s/.test(url), false, `URL must have zero raw spaces: ${url}`);
+    assert.equal(/[()]/.test(url), false, `URL must have zero raw parens: ${url}`);
+    assert.equal(url.includes('#'), false, `URL must have zero raw #: ${url}`);
+    assert.ok(url.includes('%20'));
+    assert.ok(url.includes('%28v1%29'));
+    assert.ok(url.includes('%231.md'));
+    assert.equal(fileURLToPath(url), path.resolve(specialAbsPath));
+
+    const mdLink = buildMarkdownFileLink('[v1] 写进 AGENTS.md (测试) #1', specialAbsPath);
+    assert.equal(mdLink, `[\\[v1\\] 写进 AGENTS.md (测试) #1](${url})`);
+
+    // 2. Core CRUD & active context all carry valid fileUrl & markdownLink
+    const specialTitle = '写进 AGENTS.md 为何仍会违规："规则" (v1) #1';
+    const created = createDraft(config, {
+      title: specialTitle,
+      body: `# ${specialTitle}\n\n## 1. 背景\n\n参见 [\\[参考\\] 词条](https://en.wikipedia.org/wiki/Agent_(AI)) 与图片 ![图 1](assets/fig%20%281%29.png)。\n`,
+      sources: ['https://example.com/agents-md-special'],
+      sourceType: 'blog',
+      templateId: 'paper-deep',
+    });
+    assert.equal(created.ok, true);
+    assert.ok(created.fileUrl.startsWith('file://'));
+    assert.equal(/\s|[()]|#/.test(created.fileUrl), false);
+    assert.equal(fileURLToPath(created.fileUrl), path.resolve(created.filePath));
+    assert.ok(created.markdownLink.endsWith(`(${created.fileUrl})`));
+    assert.equal(created.article.fileUrl, created.fileUrl);
+    assert.equal(created.article.markdownLink, created.markdownLink);
+
+    const listed = scanLibrary(config, { ingested: 'false' });
+    const listedItem = listed.find((a) => a.id === created.id);
+    assert.equal(listedItem?.fileUrl, created.fileUrl);
+    assert.equal(listedItem?.markdownLink, created.markdownLink);
+
+    const fetched = getArticleById(config, created.id, { includeBody: true });
+    assert.equal(fetched?.fileUrl, created.fileUrl);
+    assert.equal(fetched?.markdownLink, created.markdownLink);
+
+    const statusRes = setArticleStatus(config, { id: created.id, readStatus: 'reading' });
+    assert.equal(statusRes.ok, true);
+    assert.equal(statusRes.fileUrl, created.fileUrl);
+    assert.equal(statusRes.markdownLink, created.markdownLink);
+
+    const patchRes = applyLocalPatch(config, {
+      id: created.id,
+      sectionHeading: '## 1. 背景',
+      replacementSection:
+        '更新后的背景说明（含 `AGENTS.md` 与 "引号"）：参见 [\\[参考\\] 词条](https://en.wikipedia.org/wiki/Agent_(AI)) 与图片 ![图 1](assets/fig%20%281%29.png)。',
+    });
+    assert.equal(patchRes.ok, true);
+    assert.equal(patchRes.fileUrl, created.fileUrl);
+    assert.equal(patchRes.markdownLink, created.markdownLink);
+
+    const noteRes = appendUserNote(config, {
+      id: created.id,
+      noteText: '核查 "引号" 与 #1 边界',
+      quote: 'AGENTS.md',
+    });
+    assert.equal(noteRes.ok, true);
+    assert.equal(noteRes.fileUrl, created.fileUrl);
+    assert.equal(noteRes.markdownLink, created.markdownLink);
+
+    const ctxPath = path.join(root, 'special-active-ctx.json');
+    saveActiveEditorContext(
+      { kind: 'article', id: created.id, title: specialTitle, filePath: created.filePath },
+      { contextPath: ctxPath }
+    );
+    const resolvedCtx = resolveValidActiveContext(config, { contextPath: ctxPath });
+    assert.equal(resolvedCtx.activeContext?.fileUrl, created.fileUrl);
+    assert.equal(resolvedCtx.activeContext?.markdownLink, created.markdownLink);
+
+    // 3. Mobile chat_visual rendering & directive safety with spaces, embedded .md, quotes, parens, #
+    const visualHtml = renderChatVisualHtml({
+      title: `${specialTitle} \\ test`,
+      subtitle: 'AGENTS.md (v1) "quote" #1',
+      kind: 'article',
+      ingested: false,
+      body: getArticleById(config, created.id, { includeBody: true }).body,
+      defaultDir: config.defaultDir,
+    });
+    assert.ok(visualHtml.includes('&quot;规则&quot;'));
+    assert.ok(visualHtml.includes('AGENTS.md'));
+    assert.ok(visualHtml.includes('href="https://en.wikipedia.org/wiki/Agent_(AI)"'));
+    assert.ok(visualHtml.includes('[参考] 词条'));
+    assert.ok(visualHtml.includes('fig (1).png'));
+    assert.equal(visualHtml.includes('title="写进'), false);
+
+    const scratchDir = path.join(root, 'scratch-special');
+    const visFile = await writeChatVisualFile(config, {
+      id: created.id,
+      title: `${specialTitle} \\ trailing\\`,
+      scratchDir,
+    });
+    assert.equal(visFile.ok, true);
+    assert.match(visFile.directive, /^::orca-visual\{file="[^"]+" title="[^"\\]+"\}$/);
+
+    const wbHtml = renderWorkbenchVisualHtml({
+      drafts: [listedItem],
+      recentIngested: [listedItem],
+      defaultDir: config.defaultDir,
+      vaultRoot,
+    });
+    assert.ok(wbHtml.includes('&quot;规则&quot;'));
+    assert.ok(wbHtml.includes('AGENTS.md'));
+
+    // 4. editor_bridge preserves embedded AGENTS.md (must not truncate at .md inside title)
+    const ingested = ingestArticle(config, { draftId: created.id, targetDir: config.defaultDir });
+    assert.equal(ingested.ok, true);
+    assert.ok(ingested.fileUrl.startsWith('file://'));
+    assert.equal(/\s|[()]|#/.test(ingested.fileUrl), false);
+    assert.equal(fileURLToPath(ingested.fileUrl), path.resolve(ingested.filePath));
+    assert.ok(ingested.markdownLink.endsWith(`(${ingested.fileUrl})`));
+
+    const bridgeRoot = path.join(root, 'bridge-special');
+    fs.mkdirSync(bridgeRoot, { recursive: true });
+    const bridged = ensureBridgeFile({
+      bridgeRoot,
+      sourcePath: ingested.filePath,
+      kind: 'article',
+      meta: {
+        articleId: ingested.id,
+        relPath: ingested.relPath,
+        title: specialTitle,
+      },
+    });
+    const bridgeBase = path.basename(bridged.bridgePath);
+    assert.ok(
+      bridgeBase.includes('AGENTS.md'),
+      `Bridge filename must preserve embedded AGENTS.md, got: ${bridgeBase}`
+    );
+    assert.ok(bridgeBase.endsWith('.md'));
+    fs.writeFileSync(
+      bridged.bridgePath,
+      `${fs.readFileSync(bridged.bridgePath, 'utf8')}\n- SPECIAL_BRIDGE_EDIT\n`,
+      'utf8'
+    );
+    const back = syncBridgeToSource({ bridgeRoot, bridgePath: bridged.bridgePath, config });
+    assert.equal(back.ok, true);
+    assert.equal(back.changed, true);
+    assert.ok(fs.readFileSync(ingested.filePath, 'utf8').includes('SPECIAL_BRIDGE_EDIT'));
   });
 });
