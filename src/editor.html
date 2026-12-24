@@ -508,19 +508,161 @@
       }
       .rr-block-editor textarea {
         width: 100%;
-        min-height: 96px;
+        min-height: 76px;
+        max-height: 62vh;
+        overflow-y: auto;
         resize: vertical;
         font-family: var(--rr-font-mono);
         font-size: 13px;
-        line-height: 1.55;
+        line-height: 1.6;
         background: var(--rr-bg);
-        padding: 8px 10px;
+        padding: 9px 11px;
       }
       .rr-block-editor-foot {
         display: flex;
         justify-content: space-between;
         align-items: center;
         gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      /* Obsidian-style Desktop Context Menu */
+      .rr-ctx-menu {
+        position: fixed;
+        z-index: 95;
+        min-width: 224px;
+        max-width: 280px;
+        padding: 5px;
+        border-radius: 10px;
+        border: 1px solid var(--rr-border);
+        background: var(--rr-surface);
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+        backdrop-filter: blur(12px);
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        user-select: none;
+      }
+      .rr-ctx-menu[hidden] { display: none; }
+      .rr-ctx-item {
+        width: 100%;
+        border: none;
+        background: transparent;
+        color: var(--rr-fg);
+        font-size: 12.5px;
+        padding: 6px 10px;
+        border-radius: 6px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        text-align: left;
+        cursor: pointer;
+      }
+      .rr-ctx-item:hover:not(:disabled) {
+        background: var(--rr-accent-soft);
+        color: var(--rr-fg);
+      }
+      .rr-ctx-item:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+      .rr-ctx-item-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .rr-ctx-icon {
+        width: 18px;
+        text-align: center;
+        font-size: 12px;
+        color: var(--rr-muted);
+        flex-shrink: 0;
+      }
+      .rr-ctx-item.is-accent .rr-ctx-icon { color: var(--rr-accent); }
+      .rr-ctx-item.is-note .rr-ctx-icon { color: var(--rr-warn); }
+      .rr-ctx-kbd {
+        font-size: 11px;
+        color: var(--rr-muted);
+        font-family: var(--rr-font-mono);
+        flex-shrink: 0;
+      }
+      .rr-ctx-sep {
+        height: 1px;
+        margin: 4px 6px;
+        background: var(--rr-border);
+      }
+      .rr-ctx-sub-wrap {
+        position: relative;
+      }
+      .rr-ctx-sub {
+        position: absolute;
+        top: -5px;
+        left: calc(100% + 4px);
+        min-width: 196px;
+        padding: 5px;
+        border-radius: 10px;
+        border: 1px solid var(--rr-border);
+        background: var(--rr-surface);
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.36);
+        display: none;
+        flex-direction: column;
+        gap: 1px;
+        z-index: 96;
+      }
+      .rr-ctx-sub-wrap.flip-left .rr-ctx-sub {
+        left: auto;
+        right: calc(100% + 4px);
+      }
+      .rr-ctx-sub-wrap:hover > .rr-ctx-sub,
+      .rr-ctx-sub-wrap:focus-within > .rr-ctx-sub {
+        display: flex;
+      }
+      .rr-pop-mode-tabs {
+        display: inline-flex;
+        gap: 3px;
+        background: var(--rr-bg);
+        border: 1px solid var(--rr-border);
+        border-radius: 6px;
+        padding: 2px;
+      }
+      .rr-pop-mode-tab {
+        border: none;
+        background: transparent;
+        color: var(--rr-muted);
+        font-size: 11.5px;
+        padding: 2px 8px;
+        border-radius: 4px;
+        cursor: pointer;
+      }
+      .rr-pop-mode-tab.active {
+        background: var(--rr-accent-soft);
+        color: var(--rr-accent);
+        font-weight: 600;
+      }
+      .rr-pop-fmt-row {
+        display: none;
+        flex-wrap: wrap;
+        gap: 5px;
+        padding-top: 2px;
+      }
+      .rr-pop-fmt-btn {
+        border: 1px solid var(--rr-border);
+        background: var(--rr-bg);
+        color: var(--rr-fg);
+        border-radius: 6px;
+        font-size: 12px;
+        padding: 4px 9px;
+        min-height: 30px;
+        cursor: pointer;
+      }
+      .rr-pop-fmt-btn:active {
+        background: var(--rr-accent-soft);
+        border-color: var(--rr-accent);
+      }
+      @media (hover: none), (pointer: coarse) {
+        .rr-pop-fmt-row { display: flex; }
       }
       .blk-fmt-bar { display: flex; flex-wrap: wrap; gap: 4px; }
       .blk-fmt-btn {
@@ -788,16 +930,25 @@
 
     <section id="rr-popover" class="rr-popover" hidden>
       <div class="rr-pop-head">
-        <span id="rr-selected-len">已选中文字</span>
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <div class="rr-pop-mode-tabs" role="tablist" aria-label="交互模式">
+            <button id="rr-pop-mode-refine" type="button" class="rr-pop-mode-tab active" role="tab" aria-selected="true">优化原文</button>
+            <button id="rr-pop-mode-ask" type="button" class="rr-pop-mode-tab" role="tab" aria-selected="false">追问不改</button>
+          </div>
+          <span id="rr-selected-len">已选中文字</span>
+        </div>
         <button id="rr-clear-selection" type="button" class="rr-ghost">关闭</button>
       </div>
       <div id="rr-selected-quote" class="rr-pop-quote"></div>
+      <div id="rr-pop-fmt-row" class="rr-pop-fmt-row" aria-label="快捷格式与撤销"></div>
       <div id="rr-quick-actions" class="rr-quick-actions"></div>
       <div class="rr-pop-row">
         <input id="rr-refine-input" type="text" placeholder="输入微调指令，回车发送…" />
         <button id="rr-send-refine" type="button" class="rr-primary">发送</button>
       </div>
     </section>
+
+    <div id="rr-ctx-menu" class="rr-ctx-menu" role="menu" hidden></div>
 
     <div id="rr-lightbox" class="rr-lightbox" hidden>
       <img id="rr-lightbox-img" alt="" />

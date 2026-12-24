@@ -1516,9 +1516,10 @@ function renderActionFooterHtml({ kind, ingested, defaultDir, storageDir = '' })
         </div>
       </div>
       <div class="cv-cmd-group">
-        <div class="cv-group-label">按节修改与批注</div>
+        <div class="cv-group-label">按节修改、追问与批注</div>
         <div class="cv-cmd-row">
           <button type="button" class="cv-cmd" data-cmd="改 §1：">改 §1：…</button>
+          <button type="button" class="cv-cmd" data-cmd="追问 §1（不改原文）：">追问 §1：…</button>
           <button type="button" class="cv-cmd" data-cmd="批注：">批注：…</button>
         </div>
       </div>
@@ -1542,6 +1543,7 @@ function renderActionFooterHtml({ kind, ingested, defaultDir, storageDir = '' })
           <button type="button" class="cv-cmd" data-cmd="已读">已读</button>
           <button type="button" class="cv-cmd" data-cmd="已审">已审</button>
           <button type="button" class="cv-cmd" data-cmd="改 §1：">改 §1：…</button>
+          <button type="button" class="cv-cmd" data-cmd="追问 §1（不改原文）：">追问 §1：…</button>
           <button type="button" class="cv-cmd" data-cmd="批注：">批注：…</button>
         </div>
       </div>

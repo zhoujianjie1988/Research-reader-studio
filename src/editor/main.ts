@@ -19,23 +19,42 @@ import {
   parseMarkdownBlocks,
   parseUnifiedDiffLines,
   replaceBlockLines,
+  type MarkdownBlock,
 } from '../workbench/canvas.ts';
+import {
+  applyFormatToBlockSelection,
+  applyTextareaFormat,
+  applyTextareaValuePreservingUndo,
+  createUndoHistory,
+  handleMarkdownTabIndent,
+  matchMarkdownShortcut,
+  matchUndoRedoShortcut,
+  MD_FORMAT_LABELS,
+  type MdFormatKind,
+} from './md-format.ts';
 import type { EditorResolveContextOutput, PendingPatchProposal } from '../protocol';
 
 type EditorMode = 'review' | 'source';
+type PopoverMode = 'refine' | 'ask';
 
 type RefinePreset = {
   label: string;
   instruction?: string;
-  kind: 'refine' | 'note';
+  kind: 'refine' | 'ask' | 'note';
 };
 
 const ARTICLE_PRESETS: RefinePreset[] = [
   { label: '精炼表达', instruction: '保持核心证据与数值不变，精炼这段表达，去除冗余套话。', kind: 'refine' },
   { label: '核查/补反例', instruction: '核查这段中的数据口径、推导前提，补充可能的反例、局限或边界条件。', kind: 'refine' },
   { label: '展开推导', instruction: '把这段背后的关键逻辑、假设条件或推导步骤展开说明得更清楚。', kind: 'refine' },
-  { label: '改写为表格', instruction: '将这段对比或枚举信息改写为清晰易扫视的 Markdown 表格（数值列右对齐）。', kind: 'refine' },
+  { label: '加概念注解', instruction: '保持主线精炼，在合适位置补充 1 处 Obsidian `> [!note] 概念小贴士` 平实书面语解释关键术语。', kind: 'refine' },
   { label: '记入个人批注', kind: 'note' },
+];
+
+const ASK_PRESETS: RefinePreset[] = [
+  { label: '大白话解释', instruction: '请用平实清晰的中文解释这段核心含义，举一个容易理解的例子。', kind: 'ask' },
+  { label: '拆前提与漏洞', instruction: '这段结论依赖哪些隐含前提？在真实场景下最容易在哪些边界失效？', kind: 'ask' },
+  { label: '对我有何启发', instruction: '结合这套方法，给我 2 条可以借鉴到实际工程或工作流里的具体启发。', kind: 'ask' },
 ];
 
 const TEMPLATE_PRESETS: RefinePreset[] = [
@@ -46,21 +65,100 @@ const TEMPLATE_PRESETS: RefinePreset[] = [
 ];
 
 let currentMode: EditorMode = 'review';
+let popoverMode: PopoverMode = 'refine';
 let selectedText = '';
 let selectionRect: DOMRect | null = null;
+let lastReadingSelection: ReadingSelectionInfo | null = null;
 let statusTimer: ReturnType<typeof setTimeout> | null = null;
 let sessionRef: Awaited<ReturnType<typeof startEditorSession>> | null = null;
 let liveCtx: EditorResolveContextOutput | null = null;
 let editingBlockId: string | null = null;
+let editingSelectNeedle = '';
 let stripMode: 'none' | 'reanalyze' | 'vault-ask' = 'none';
 let lintSummaryText = '';
 let refreshCtxTimer: ReturnType<typeof setTimeout> | null = null;
 let focusPingTimer: ReturnType<typeof setTimeout> | null = null;
 let moreMenuOpen = false;
+let ctxMenuOpen = false;
 let verDiffOpen = false;
 let verDiffFrom = '';
 let verDiffTo = '';
 let verDiffText = '';
+const docHistory = createUndoHistory<string>(60);
+
+function commitDocumentChange(nextRaw: string): void {
+  if (!sessionRef) return;
+  const prev = sessionRef.value;
+  if (nextRaw === prev) return;
+  docHistory.record(prev);
+  sessionRef.change(nextRaw);
+}
+
+function performDocumentUndo(): boolean {
+  if (!sessionRef || sessionRef.readOnly) return false;
+  const prev = docHistory.undo(sessionRef.value);
+  if (prev === null) {
+    setBanner('info', '没有可撤销的操作');
+    return false;
+  }
+  editingBlockId = null;
+  editingSelectNeedle = '';
+  sessionRef.change(prev);
+  renderActiveView(prev);
+  setBanner('info', '已撤销（按 ⇧⌘Z 可重做）');
+  return true;
+}
+
+function performDocumentRedo(): boolean {
+  if (!sessionRef || sessionRef.readOnly) return false;
+  const next = docHistory.redo(sessionRef.value);
+  if (next === null) {
+    setBanner('info', '没有可重做的操作');
+    return false;
+  }
+  editingBlockId = null;
+  editingSelectNeedle = '';
+  sessionRef.change(next);
+  renderActiveView(next);
+  setBanner('info', '已重做');
+  return true;
+}
+
+function isCoarsePointer(): boolean {
+  return window.matchMedia('(hover: none), (pointer: coarse)').matches;
+}
+
+function autoGrowTextarea(ta: HTMLTextAreaElement): void {
+  ta.style.height = 'auto';
+  const maxPx = Math.min(520, Math.max(220, Math.round(window.innerHeight * 0.62)));
+  const target = Math.max(76, Math.min(ta.scrollHeight + 4, maxPx));
+  ta.style.height = `${target}px`;
+}
+
+function bindMarkdownTextareaShortcuts(
+  ta: HTMLTextAreaElement,
+  onMutate?: () => void
+): void {
+  ta.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Tab') {
+      ev.preventDefault();
+      const start = ta.selectionStart ?? 0;
+      const end = ta.selectionEnd ?? start;
+      const next = handleMarkdownTabIndent(ta.value, start, end, ev.shiftKey);
+      applyTextareaValuePreservingUndo(ta, next.value, next.selectionStart, next.selectionEnd);
+      onMutate?.();
+      return;
+    }
+    const fmt = matchMarkdownShortcut(ev);
+    if (!fmt) return;
+    ev.preventDefault();
+    const start = ta.selectionStart ?? 0;
+    const end = ta.selectionEnd ?? start;
+    const next = applyTextareaFormat(ta.value, start, end, fmt);
+    applyTextareaValuePreservingUndo(ta, next.value, next.selectionStart, next.selectionEnd);
+    onMutate?.();
+  });
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -163,7 +261,7 @@ function toggleTaskCheckbox(lineIndex: number, checked: boolean): void {
   if (nextLine === lines[lineIndex]) return;
   lines[lineIndex] = nextLine;
   const nextRaw = rebuildWithBody(raw, lines.join(eol));
-  sessionRef.change(nextRaw);
+  commitDocumentChange(nextRaw);
   renderActiveView(nextRaw);
 }
 
@@ -841,52 +939,120 @@ function renderReviewBlocks(container: HTMLElement, raw: string, meta: DocMeta):
 
   for (const blk of blocks) {
     const wrap = el('div', `rr-block${blk.protected ? ' is-protected' : ''}`);
+    wrap.dataset.blockId = blk.id;
+    wrap.dataset.blockKind = blk.kind;
     if (editingBlockId === blk.id && !sessionRef?.readOnly) {
       const editorBox = el('div', 'rr-block-editor');
       const ta = document.createElement('textarea');
       ta.value = blk.raw;
-      const toolbar = createBlockFormatToolbar(ta);
+      let closed = false;
+      const toolbar = createBlockFormatToolbar(ta, () => autoGrowTextarea(ta));
+      bindMarkdownTextareaShortcuts(ta, () => autoGrowTextarea(ta));
+      ta.addEventListener('input', () => autoGrowTextarea(ta));
       editorBox.appendChild(toolbar);
       editorBox.appendChild(ta);
 
       const foot = el('div', 'rr-block-editor-foot');
-      foot.appendChild(el('span', 'rr-badge rr-badge-muted', 'Cmd/Ctrl+Enter 保存 · Esc 取消'));
+      foot.appendChild(el('span', 'rr-badge rr-badge-muted', '失焦/⌘Enter 自动保存 · Esc 取消 · ⌘B/⇧⌘H/⌘L 格式'));
       const btns = el('div', 'rr-right-actions');
-      const cancelBtn = el('button', 'rr-ghost', '取消');
-      cancelBtn.addEventListener('click', () => {
-        editingBlockId = null;
-        renderActiveView(sessionRef?.value || raw);
-      });
-      const saveBtn = el('button', 'rr-primary', '保存此块');
-      const commit = () => {
-        if (!sessionRef) return;
+
+      const commit = (silentIfUnchanged = false): string => {
+        if (closed || !sessionRef) return sessionRef?.value || raw;
+        closed = true;
         const latest = sessionRef.value;
+        const changed = ta.value !== blk.raw;
+        editingBlockId = null;
+        editingSelectNeedle = '';
+        if (!changed) {
+          renderActiveView(latest);
+          return latest;
+        }
         const latestBody = splitDocFrontmatter(latest).body;
         const nextBody = replaceBlockLines(latestBody, blk.startLine, blk.endLine, ta.value);
         const nextRaw = rebuildWithBody(latest, nextBody);
-        editingBlockId = null;
-        sessionRef.change(nextRaw);
+        commitDocumentChange(nextRaw);
         renderActiveView(nextRaw);
-        setBanner('success', kind === 'vault-note' ? '已保存修改（原 Frontmatter 未改动）' : '已保存段落修改');
+        if (!silentIfUnchanged) {
+          setBanner('success', kind === 'vault-note' ? '已保存修改（原 Frontmatter 未改动）' : '已保存段落修改');
+        }
+        return nextRaw;
       };
-      saveBtn.addEventListener('click', commit);
+
+      const handoffBtn = el('button', 'rr-ghost', '✦ 转 AI 优化此块');
+      handoffBtn.type = 'button';
+      handoffBtn.addEventListener('mousedown', (ev) => ev.preventDefault());
+      handoffBtn.addEventListener('click', () => {
+        const draftVal = ta.value.trim();
+        const rect = editorBox.getBoundingClientRect();
+        const nextRaw = commit(true);
+        if (!draftVal) return;
+        popoverMode = 'refine';
+        selectedText = draftVal;
+        selectionRect = rect;
+        updatePopover(parseDocMeta(nextRaw));
+        const inputEl = document.getElementById('rr-refine-input') as HTMLInputElement | null;
+        requestAnimationFrame(() => inputEl?.focus());
+      });
+
+      const cancelBtn = el('button', 'rr-ghost', '取消');
+      cancelBtn.type = 'button';
+      cancelBtn.addEventListener('mousedown', (ev) => ev.preventDefault());
+      cancelBtn.addEventListener('click', () => {
+        closed = true;
+        editingBlockId = null;
+        editingSelectNeedle = '';
+        renderActiveView(sessionRef?.value || raw);
+      });
+
+      const saveBtn = el('button', 'rr-primary', '保存此块');
+      saveBtn.type = 'button';
+      saveBtn.addEventListener('mousedown', (ev) => ev.preventDefault());
+      saveBtn.addEventListener('click', () => {
+        commit(false);
+      });
+
       ta.addEventListener('keydown', (ev) => {
         if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
           ev.preventDefault();
-          commit();
+          commit(false);
         } else if (ev.key === 'Escape') {
           ev.preventDefault();
+          closed = true;
           editingBlockId = null;
+          editingSelectNeedle = '';
           renderActiveView(sessionRef?.value || raw);
         }
       });
+
+      // Seamless blur auto-save when focus truly leaves this block editor
+      editorBox.addEventListener('focusout', () => {
+        requestAnimationFrame(() => {
+          if (closed) return;
+          const active = document.activeElement;
+          if (active && editorBox.contains(active)) return;
+          if (ctxMenuOpen) return;
+          commit(true);
+        });
+      });
+
+      btns.appendChild(handoffBtn);
       btns.appendChild(cancelBtn);
       btns.appendChild(saveBtn);
       foot.appendChild(btns);
       editorBox.appendChild(foot);
       wrap.appendChild(editorBox);
       container.appendChild(wrap);
-      requestAnimationFrame(() => ta.focus());
+      requestAnimationFrame(() => {
+        autoGrowTextarea(ta);
+        ta.focus();
+        if (editingSelectNeedle) {
+          const idx = ta.value.indexOf(editingSelectNeedle);
+          if (idx >= 0) {
+            ta.setSelectionRange(idx, idx + editingSelectNeedle.length);
+          }
+          editingSelectNeedle = '';
+        }
+      });
       continue;
     }
 
@@ -900,9 +1066,10 @@ function renderReviewBlocks(container: HTMLElement, raw: string, meta: DocMeta):
     } else if (!sessionRef?.readOnly) {
       const editBtn = el('button', 'rr-block-btn', '✎');
       editBtn.type = 'button';
-      editBtn.title = '双击或点击就地编辑此段落';
+      editBtn.title = '就地编辑此块（失焦自动保存，支持 ⌘B/⇧⌘H/⌘L）';
       editBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        closeContextMenu();
         editingBlockId = blk.id;
         renderActiveView(sessionRef?.value || raw);
       });
@@ -910,21 +1077,33 @@ function renderReviewBlocks(container: HTMLElement, raw: string, meta: DocMeta):
 
       const aiBtn = el('button', 'rr-block-btn', '✦');
       aiBtn.type = 'button';
-      aiBtn.title = '选中此段落发给「研读助手」局部微调';
+      aiBtn.title = '对此块发起 AI 优化或追问';
       aiBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        closeContextMenu();
+        popoverMode = 'refine';
         selectedText = blk.raw.trim();
         selectionRect = aiBtn.getBoundingClientRect();
         updatePopover(meta);
       });
       tools.appendChild(aiBtn);
 
-      wrap.addEventListener('dblclick', () => {
-        const sel = window.getSelection();
-        if (sel && sel.toString().trim().length > 2) return;
-        editingBlockId = blk.id;
-        renderActiveView(sessionRef?.value || raw);
-      });
+      // Text-centric blocks support seamless double-click to edit; complex HTML/code/math stay protected
+      const isDirectTextBlock =
+        blk.kind === 'paragraph' ||
+        blk.kind === 'heading' ||
+        blk.kind === 'list' ||
+        blk.kind === 'callout' ||
+        blk.kind === 'table';
+      if (isDirectTextBlock) {
+        wrap.addEventListener('dblclick', () => {
+          const sel = window.getSelection();
+          if (sel && sel.toString().trim().length > 2) return;
+          closeContextMenu();
+          editingBlockId = blk.id;
+          renderActiveView(sessionRef?.value || raw);
+        });
+      }
     }
     wrap.appendChild(tools);
     container.appendChild(wrap);
@@ -991,7 +1170,12 @@ function populateQuickActions(meta: DocMeta): void {
   if (!quickBar) return;
   quickBar.replaceChildren();
   const kind = getEffectiveKind(meta);
-  const presets = kind === 'template' ? TEMPLATE_PRESETS : ARTICLE_PRESETS;
+  const presets =
+    popoverMode === 'ask'
+      ? ASK_PRESETS
+      : kind === 'template'
+        ? TEMPLATE_PRESETS
+        : ARTICLE_PRESETS;
   for (const preset of presets) {
     if (preset.kind === 'note' && kind === 'template') continue;
     const btn = el('button', preset.kind === 'note' ? 'rr-chip rr-chip-note' : 'rr-chip', preset.label);
@@ -1000,10 +1184,79 @@ function populateQuickActions(meta: DocMeta): void {
       if (preset.kind === 'note') {
         void saveQuickNote();
       } else if (preset.instruction) {
-        void sendRefineInstruction(preset.instruction);
+        void sendRefineInstruction(preset.instruction, preset.kind === 'ask' ? 'ask' : 'refine');
       }
     });
     quickBar.appendChild(btn);
+  }
+}
+
+function syncPopoverModeUI(): void {
+  const tabRefine = document.getElementById('rr-pop-mode-refine');
+  const tabAsk = document.getElementById('rr-pop-mode-ask');
+  const inputEl = document.getElementById('rr-refine-input') as HTMLInputElement | null;
+  const sendBtn = document.getElementById('rr-send-refine');
+  tabRefine?.classList.toggle('active', popoverMode === 'refine');
+  tabRefine?.setAttribute('aria-selected', popoverMode === 'refine' ? 'true' : 'false');
+  tabAsk?.classList.toggle('active', popoverMode === 'ask');
+  tabAsk?.setAttribute('aria-selected', popoverMode === 'ask' ? 'true' : 'false');
+  if (inputEl) {
+    inputEl.placeholder =
+      popoverMode === 'ask'
+        ? '输入疑问（AI 仅解答不改原文），回车发送…'
+        : '输入微调指令，回车发送…';
+  }
+  if (sendBtn) {
+    sendBtn.textContent = popoverMode === 'ask' ? '追问' : '发送';
+  }
+}
+
+function populatePopoverFormatRow(meta: DocMeta): void {
+  const row = document.getElementById('rr-pop-fmt-row');
+  if (!row) return;
+  row.replaceChildren();
+  if (!sessionRef || sessionRef.readOnly || currentMode !== 'review' || !lastReadingSelection) {
+    row.hidden = true;
+    return;
+  }
+  const blk = findBlockById(sessionRef.value, lastReadingSelection.blockId);
+  if (!blk || blk.protected) {
+    row.hidden = true;
+    return;
+  }
+  row.hidden = false;
+  const cachedSel = lastReadingSelection;
+  const fmts: Array<{ label: string; kind: MdFormatKind }> = [
+    { label: '== 高亮', kind: 'highlight' },
+    { label: 'B 加粗', kind: 'bold' },
+    { label: '` 代码', kind: 'code' },
+    { label: '[[ 双链', kind: 'wikilink' },
+    { label: '清格式', kind: 'clear' },
+  ];
+  for (const item of fmts) {
+    const btn = el('button', 'rr-pop-fmt-btn', item.label);
+    btn.type = 'button';
+    btn.addEventListener('mousedown', (ev) => ev.preventDefault());
+    btn.addEventListener('click', () => {
+      const ok = applyReadingSelectionFormat(item.kind, cachedSel);
+      if (ok) {
+        selectedText = '';
+        selectionRect = null;
+        lastReadingSelection = null;
+        const pop = document.getElementById('rr-popover');
+        if (pop) pop.hidden = true;
+      }
+    });
+    row.appendChild(btn);
+  }
+  if (docHistory.canUndo()) {
+    const undoBtn = el('button', 'rr-pop-fmt-btn', '↶ 撤销');
+    undoBtn.type = 'button';
+    undoBtn.addEventListener('click', () => {
+      performDocumentUndo();
+      populatePopoverFormatRow(meta);
+    });
+    row.appendChild(undoBtn);
   }
 }
 
@@ -1017,6 +1270,8 @@ function updatePopover(meta: DocMeta): void {
     pop.hidden = true;
     return;
   }
+  syncPopoverModeUI();
+  populatePopoverFormatRow(meta);
   populateQuickActions(meta);
   const preview = selectedText.length > 140 ? `${selectedText.slice(0, 140)}…` : selectedText;
   lenEl.textContent =
@@ -1024,7 +1279,7 @@ function updatePopover(meta: DocMeta): void {
   quoteEl.textContent = preview;
   pop.hidden = false;
 
-  if (selectionRect && !window.matchMedia('(hover: none), (pointer: coarse)').matches) {
+  if (selectionRect && !isCoarsePointer()) {
     const popW = Math.min(440, window.innerWidth - 24);
     const left = Math.max(12, Math.min(selectionRect.left, window.innerWidth - popW - 12));
     const preferTop = selectionRect.bottom + 10;
@@ -1035,14 +1290,472 @@ function updatePopover(meta: DocMeta): void {
   }
 }
 
+function closeContextMenu(): void {
+  ctxMenuOpen = false;
+  const menu = document.getElementById('rr-ctx-menu');
+  if (menu) {
+    menu.hidden = true;
+    menu.replaceChildren();
+  }
+}
+
+type ReadingSelectionInfo = {
+  text: string;
+  rect: DOMRect | null;
+  blockId: string | null;
+  hintBefore: string;
+  hintAfter: string;
+};
+
+function getActiveReadingSelection(): ReadingSelectionInfo | null {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+  const reviewRoot = document.getElementById('rr-review-content');
+  if (!reviewRoot || !sel.anchorNode || !reviewRoot.contains(sel.anchorNode)) return null;
+  const text = sel.toString().trim();
+  if (!text) return null;
+
+  const anchorEl =
+    sel.anchorNode.nodeType === Node.ELEMENT_NODE
+      ? (sel.anchorNode as HTMLElement)
+      : sel.anchorNode.parentElement;
+  const focusEl =
+    sel.focusNode?.nodeType === Node.ELEMENT_NODE
+      ? (sel.focusNode as HTMLElement)
+      : sel.focusNode?.parentElement;
+  const anchorBlock = anchorEl?.closest('.rr-block') as HTMLElement | null;
+  const focusBlock = focusEl?.closest('.rr-block') as HTMLElement | null;
+  const sameBlock = anchorBlock && focusBlock && anchorBlock === focusBlock ? anchorBlock : null;
+
+  let hintBefore = '';
+  let hintAfter = '';
+  let rect: DOMRect | null = null;
+  try {
+    const range = sel.getRangeAt(0);
+    rect = range.getBoundingClientRect();
+    if (sameBlock) {
+      const preRange = document.createRange();
+      preRange.selectNodeContents(sameBlock);
+      preRange.setEnd(range.startContainer, range.startOffset);
+      hintBefore = preRange.toString().slice(-24);
+
+      const postRange = document.createRange();
+      postRange.selectNodeContents(sameBlock);
+      postRange.setStart(range.endContainer, range.endOffset);
+      hintAfter = postRange.toString().slice(0, 24);
+    }
+  } catch {
+    // ignore range boundary edge cases
+  }
+
+  return {
+    text,
+    rect,
+    blockId: sameBlock?.dataset.blockId || null,
+    hintBefore,
+    hintAfter,
+  };
+}
+
+function findBlockById(raw: string, blockId: string | null): MarkdownBlock | null {
+  if (!blockId) return null;
+  const blocks = parseMarkdownBlocks(splitDocFrontmatter(raw).body);
+  return blocks.find((b) => b.id === blockId) || null;
+}
+
+function applyReadingSelectionFormat(kind: MdFormatKind, selInfo?: ReadingSelectionInfo | null): boolean {
+  if (!sessionRef || sessionRef.readOnly) {
+    setBanner('warning', '当前文档为只读模式，无法修改格式。');
+    return false;
+  }
+  const info = selInfo || getActiveReadingSelection();
+  if (!info || !info.text) return false;
+
+  const raw = sessionRef.value;
+  const blk = findBlockById(raw, info.blockId);
+  if (!blk) {
+    setBanner('warning', '跨多个段落暂不支持直接套格式，请逐段修改或切到源码模式。');
+    return false;
+  }
+  if (blk.protected) {
+    setBanner('warning', '个人批注保护区不可直接套格式。');
+    return false;
+  }
+
+  const res = applyFormatToBlockSelection(blk.raw, info.text, kind, info.hintBefore, info.hintAfter);
+  if (!res.ok) {
+    // Safe graceful fallback: open block editor and select the phrase for manual precision
+    editingBlockId = blk.id;
+    editingSelectNeedle = info.text.split('\n')[0] || '';
+    renderActiveView(raw);
+    setBanner(
+      'info',
+      res.reason === 'multiline'
+        ? '选区跨多行，已展开当前块源码便于精确套格式。'
+        : '选区含嵌套语法或重名，已展开当前块源码并定位。'
+    );
+    return true;
+  }
+
+  const body = splitDocFrontmatter(raw).body;
+  const nextBody = replaceBlockLines(body, blk.startLine, blk.endLine, res.nextRaw);
+  const nextRaw = rebuildWithBody(raw, nextBody);
+  commitDocumentChange(nextRaw);
+  window.getSelection()?.removeAllRanges();
+  renderActiveView(nextRaw);
+  const label = MD_FORMAT_LABELS[kind];
+  setBanner('success', res.toggledOff ? `已取消${label}（⌘Z 可撤销）` : `已应用${label}（⌘Z 可撤销）`);
+  return true;
+}
+
+function openObsidianContextMenu(ev: MouseEvent): void {
+  if (!sessionRef || currentMode !== 'review') return;
+  if (ev.shiftKey) return; // Hold Shift + Right-Click to keep OS native menu accessible
+  const targetEl = ev.target instanceof HTMLElement ? ev.target : null;
+  if (targetEl?.closest('textarea, input, .rr-block-editor')) return;
+
+  const menu = document.getElementById('rr-ctx-menu');
+  if (!menu) return;
+  ev.preventDefault();
+  closeContextMenu();
+
+  const raw = sessionRef.value;
+  const meta = parseDocMeta(raw);
+  const docKind = getEffectiveKind(meta);
+  const selInfo = getActiveReadingSelection();
+  const blockEl = targetEl?.closest('.rr-block') as HTMLElement | null;
+  const blk = findBlockById(raw, selInfo?.blockId || blockEl?.dataset.blockId || null);
+  const canEditBlock = Boolean(blk && !blk.protected && !sessionRef.readOnly);
+  const flipSubLeft = ev.clientX + 460 > window.innerWidth;
+
+  const addSep = (parent: HTMLElement = menu) => {
+    parent.appendChild(el('div', 'rr-ctx-sep'));
+  };
+
+  const addItem = (
+    parent: HTMLElement,
+    opts: {
+      icon: string;
+      label: string;
+      kbd?: string;
+      tone?: 'accent' | 'note';
+      disabled?: boolean;
+      onClick: () => void;
+    }
+  ) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `rr-ctx-item${opts.tone === 'accent' ? ' is-accent' : opts.tone === 'note' ? ' is-note' : ''}`;
+    btn.disabled = Boolean(opts.disabled);
+    const left = el('span', 'rr-ctx-item-left');
+    left.appendChild(el('span', 'rr-ctx-icon', opts.icon));
+    left.appendChild(el('span', '', opts.label));
+    btn.appendChild(left);
+    if (opts.kbd) btn.appendChild(el('span', 'rr-ctx-kbd', opts.kbd));
+    btn.addEventListener('mousedown', (e) => e.preventDefault());
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeContextMenu();
+      opts.onClick();
+    });
+    parent.appendChild(btn);
+  };
+
+  const addSubmenu = (icon: string, label: string, disabled = false): HTMLElement => {
+    const wrap = el('div', `rr-ctx-sub-wrap${flipSubLeft ? ' flip-left' : ''}`);
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'rr-ctx-item';
+    trigger.disabled = disabled;
+    const left = el('span', 'rr-ctx-item-left');
+    left.appendChild(el('span', 'rr-ctx-icon', icon));
+    left.appendChild(el('span', '', label));
+    trigger.appendChild(left);
+    trigger.appendChild(el('span', 'rr-ctx-kbd', '▸'));
+    trigger.addEventListener('mousedown', (e) => e.preventDefault());
+    const sub = el('div', 'rr-ctx-sub');
+    wrap.appendChild(trigger);
+    wrap.appendChild(sub);
+    menu.appendChild(wrap);
+    return sub;
+  };
+
+  const openPopoverWith = (text: string, mode: PopoverMode, rect: DOMRect | null) => {
+    popoverMode = mode;
+    selectedText = text;
+    selectionRect =
+      rect ||
+      ({
+        left: ev.clientX,
+        right: ev.clientX,
+        top: ev.clientY,
+        bottom: ev.clientY,
+        width: 0,
+        height: 0,
+        x: ev.clientX,
+        y: ev.clientY,
+        toJSON: () => ({}),
+      } as DOMRect);
+    updatePopover(meta);
+    const inputEl = document.getElementById('rr-refine-input') as HTMLInputElement | null;
+    requestAnimationFrame(() => inputEl?.focus());
+  };
+
+  if (selInfo) {
+    // Selection-scoped Obsidian-style context menu
+    addItem(menu, {
+      icon: '✦',
+      label: 'AI 追问这段（不改原文）',
+      tone: 'accent',
+      onClick: () => openPopoverWith(selInfo.text, 'ask', selInfo.rect),
+    });
+
+    const refineSub = addSubmenu('✎', 'AI 优化这段');
+    const presets = docKind === 'template' ? TEMPLATE_PRESETS : ARTICLE_PRESETS.filter((p) => p.kind === 'refine');
+    for (const p of presets) {
+      addItem(refineSub, {
+        icon: '·',
+        label: p.label,
+        onClick: () => {
+          selectedText = selInfo.text;
+          if (p.instruction) void sendRefineInstruction(p.instruction, 'refine');
+        },
+      });
+    }
+    if (docKind !== 'template') {
+      addItem(refineSub, {
+        icon: '·',
+        label: '转为信息图 / 小表',
+        onClick: () => {
+          selectedText = selInfo.text;
+          void sendRefineInstruction(
+            '将这段关键对比或机制改写为简洁的无脚本内联 HTML/SVG 信息图（或至多 1 张精简小表，数值列右对齐）。',
+            'refine'
+          );
+        },
+      });
+    }
+    addSep(refineSub);
+    addItem(refineSub, {
+      icon: '⌘',
+      label: '自定义微调指令…',
+      onClick: () => openPopoverWith(selInfo.text, 'refine', selInfo.rect),
+    });
+
+    if (docKind !== 'template') {
+      addItem(menu, {
+        icon: '📝',
+        label: '记入个人批注',
+        tone: 'note',
+        onClick: () => {
+          selectedText = selInfo.text;
+          void saveQuickNote();
+        },
+      });
+    }
+
+    addSep();
+    const fmtDisabled = !canEditBlock;
+    addItem(menu, {
+      icon: 'B',
+      label: '加粗',
+      kbd: '⌘B',
+      disabled: fmtDisabled,
+      onClick: () => applyReadingSelectionFormat('bold', selInfo),
+    });
+    addItem(menu, {
+      icon: '==',
+      label: '高亮',
+      kbd: '⇧⌘H',
+      disabled: fmtDisabled,
+      onClick: () => applyReadingSelectionFormat('highlight', selInfo),
+    });
+    addItem(menu, {
+      icon: '`',
+      label: '行内代码',
+      kbd: '⌘E',
+      disabled: fmtDisabled,
+      onClick: () => applyReadingSelectionFormat('code', selInfo),
+    });
+    addItem(menu, {
+      icon: '[[',
+      label: '转为双链',
+      kbd: '⌘L',
+      disabled: fmtDisabled,
+      onClick: () => applyReadingSelectionFormat('wikilink', selInfo),
+    });
+
+    const moreFmt = addSubmenu('Aa', '更多格式', fmtDisabled);
+    addItem(moreFmt, {
+      icon: 'I',
+      label: '斜体',
+      kbd: '⌘I',
+      disabled: fmtDisabled,
+      onClick: () => applyReadingSelectionFormat('italic', selInfo),
+    });
+    addItem(moreFmt, {
+      icon: 'S',
+      label: '删除线',
+      kbd: '⇧⌘X',
+      disabled: fmtDisabled,
+      onClick: () => applyReadingSelectionFormat('strike', selInfo),
+    });
+    addItem(moreFmt, {
+      icon: '🔗',
+      label: '转为外部链接',
+      kbd: '⌘K',
+      disabled: fmtDisabled,
+      onClick: () => applyReadingSelectionFormat('link', selInfo),
+    });
+    addSep(moreFmt);
+    addItem(moreFmt, {
+      icon: '✕',
+      label: '清除行内格式',
+      disabled: fmtDisabled,
+      onClick: () => applyReadingSelectionFormat('clear', selInfo),
+    });
+
+    addSep();
+    addItem(menu, {
+      icon: '✏',
+      label: '编辑当前块源码',
+      disabled: !canEditBlock,
+      onClick: () => {
+        if (!blk) return;
+        editingBlockId = blk.id;
+        editingSelectNeedle = selInfo.text.split('\n')[0] || '';
+        renderActiveView(raw);
+      },
+    });
+    addSep();
+    addItem(menu, {
+      icon: '⎘',
+      label: '复制选中内容',
+      kbd: '⌘C',
+      onClick: async () => {
+        try {
+          await navigator.clipboard.writeText(selInfo.text);
+          setBanner('success', '已复制选中文本');
+        } catch {
+          setBanner('warning', '请按 ⌘C 复制选中文本');
+        }
+      },
+    });
+  } else {
+    // Block-level context menu (no text selected)
+    addItem(menu, {
+      icon: '✏',
+      label: '编辑当前块源码',
+      disabled: !canEditBlock,
+      onClick: () => {
+        if (!blk) return;
+        editingBlockId = blk.id;
+        renderActiveView(raw);
+      },
+    });
+    addItem(menu, {
+      icon: '✦',
+      label: 'AI 优化此块',
+      tone: 'accent',
+      disabled: !blk,
+      onClick: () => {
+        if (!blk) return;
+        openPopoverWith(blk.raw.trim(), 'refine', blockEl?.getBoundingClientRect() || null);
+      },
+    });
+    addItem(menu, {
+      icon: '💬',
+      label: 'AI 追问此块（不改原文）',
+      tone: 'accent',
+      disabled: !blk,
+      onClick: () => {
+        if (!blk) return;
+        openPopoverWith(blk.raw.trim(), 'ask', blockEl?.getBoundingClientRect() || null);
+      },
+    });
+    if (docKind !== 'template' && blk && !blk.protected) {
+      addItem(menu, {
+        icon: '📝',
+        label: '摘录此块到个人批注',
+        tone: 'note',
+        onClick: () => {
+          selectedText = blk.raw.trim();
+          void saveQuickNote();
+        },
+      });
+    }
+    addSep();
+    if (blk) {
+      addItem(menu, {
+        icon: '⎘',
+        label: '复制此块 Markdown',
+        onClick: async () => {
+          try {
+            await navigator.clipboard.writeText(blk.raw);
+            setBanner('success', '已复制当前块 Markdown');
+          } catch {
+            setBanner('warning', '复制失败');
+          }
+        },
+      });
+    }
+    addItem(menu, {
+      icon: '📋',
+      label: '带格式复制全文',
+      onClick: async () => {
+        const body = splitDocFrontmatter(raw).body;
+        const container = document.getElementById('rr-review-content');
+        const res = await copyMarkdownAsRichText(body, container);
+        setBanner(res.ok ? 'success' : 'error', res.mode === 'rich' ? '已带格式复制全文' : '已复制 Markdown 全文');
+      },
+    });
+  }
+
+  if (!sessionRef.readOnly && (docHistory.canUndo() || docHistory.canRedo())) {
+    addSep();
+    if (docHistory.canUndo()) {
+      addItem(menu, {
+        icon: '↶',
+        label: '撤销上一步',
+        kbd: '⌘Z',
+        onClick: () => {
+          performDocumentUndo();
+        },
+      });
+    }
+    if (docHistory.canRedo()) {
+      addItem(menu, {
+        icon: '↷',
+        label: '重做',
+        kbd: '⇧⌘Z',
+        onClick: () => {
+          performDocumentRedo();
+        },
+      });
+    }
+  }
+
+  menu.hidden = false;
+  ctxMenuOpen = true;
+  const rect = menu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(ev.clientX, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(ev.clientY, window.innerHeight - rect.height - 8));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
 function captureSelection(): void {
   if (!sessionRef) return;
+  // On desktop (fine pointer), never auto-pop the heavy floating box on left-click select;
+  // users use right-click / trackpad two-finger click or MD shortcuts cleanly without distraction.
+  if (!isCoarsePointer()) return;
   const meta = parseDocMeta(sessionRef.value);
   if (currentMode === 'source') {
     const area = document.getElementById('rr-source-editor') as HTMLTextAreaElement | null;
     if (area && area.selectionEnd > area.selectionStart) {
       const picked = area.value.slice(area.selectionStart, area.selectionEnd).trim();
       if (picked) {
+        popoverMode = 'refine';
         selectedText = picked;
         selectionRect = area.getBoundingClientRect();
         updatePopover(meta);
@@ -1050,40 +1763,41 @@ function captureSelection(): void {
     }
     return;
   }
-  const sel = window.getSelection();
-  if (!sel || sel.isCollapsed) return;
-  const reviewRoot = document.getElementById('rr-review-content');
-  if (!reviewRoot || (sel.anchorNode && !reviewRoot.contains(sel.anchorNode))) return;
-  const picked = sel.toString().trim();
-  if (!picked) return;
-  selectedText = picked;
-  try {
-    selectionRect = sel.getRangeAt(0).getBoundingClientRect();
-  } catch {
-    selectionRect = null;
-  }
+  const selInfo = getActiveReadingSelection();
+  if (!selInfo) return;
+  popoverMode = 'refine';
+  lastReadingSelection = selInfo;
+  selectedText = selInfo.text;
+  selectionRect = selInfo.rect;
   updatePopover(meta);
 }
 
-async function sendRefineInstruction(instruction: string): Promise<void> {
+async function sendRefineInstruction(
+  instruction: string,
+  mode: PopoverMode = popoverMode
+): Promise<void> {
   if (!sessionRef) return;
   const quote = selectedText.trim();
   const cleanInstr = instruction.trim();
   if (!quote) {
-    setBanner('warning', '请先划选需要微调的段落。');
+    setBanner('warning', mode === 'ask' ? '请先划选需要追问的段落。' : '请先划选需要微调的段落。');
     return;
   }
   if (!cleanInstr) {
-    setBanner('warning', '请输入微调指令，或点击快捷动作。');
+    setBanner('warning', mode === 'ask' ? '请输入你的疑问，或点击快捷追问。' : '请输入微调指令，或点击快捷动作。');
     return;
   }
+  const finalInstr =
+    mode === 'ask'
+      ? `【仅追问解答｜请针对所选片段直接用平实中文答疑，暂不要修改原文或生成 patch】\n${cleanInstr}`
+      : cleanInstr;
   const raw = sessionRef.value;
   const meta = parseDocMeta(raw);
   const kind = getEffectiveKind(meta);
   const sectionHeading = findNearestHeading(raw, quote);
   const surroundingContext = extractSurroundingContext(raw, quote);
 
-  setBanner('info', '正在发送给「研读助手」Bot…');
+  setBanner('info', mode === 'ask' ? '正在向「研读助手」发送追问…' : '正在发送给「研读助手」Bot…');
   try {
     let ok = false;
     let msg = '';
@@ -1094,7 +1808,7 @@ async function sendRefineInstruction(instruction: string): Promise<void> {
         templateId: tid,
         version: tver,
         selectedText: quote,
-        instruction: cleanInstr,
+        instruction: finalInstr,
         surroundingContext,
         sectionHeading,
       });
@@ -1104,7 +1818,7 @@ async function sendRefineInstruction(instruction: string): Promise<void> {
       const res = await orca.plugin.request('vault.sendToBot', {
         relPath: liveCtx.vaultNote.relPath,
         selectedText: quote,
-        instruction: cleanInstr,
+        instruction: finalInstr,
       });
       ok = res.ok;
       msg = res.message;
@@ -1113,7 +1827,7 @@ async function sendRefineInstruction(instruction: string): Promise<void> {
         id: meta.id || undefined,
         title: meta.title,
         selectedText: quote,
-        instruction: cleanInstr,
+        instruction: finalInstr,
         surroundingContext,
         sectionHeading,
       });
@@ -1127,7 +1841,13 @@ async function sendRefineInstruction(instruction: string): Promise<void> {
       selectionRect = null;
       const pop = document.getElementById('rr-popover');
       if (pop) pop.hidden = true;
-      setBanner('success', msg || '已发送至研读助手，提案生成后会在此处原地显示红绿 Diff。');
+      setBanner(
+        'success',
+        msg ||
+          (mode === 'ask'
+            ? '已发送只读追问至研读助手，请在左侧对话查看解答（原文未改动）。'
+            : '已发送至研读助手，提案生成后会在此处原地显示红绿 Diff。')
+      );
     } else {
       setBanner('error', `发送失败：${msg}`);
     }
@@ -1141,7 +1861,7 @@ async function saveQuickNote(): Promise<void> {
   const inputEl = document.getElementById('rr-refine-input') as HTMLInputElement | null;
   const noteText = inputEl?.value.trim() || '';
   const updated = appendSelectionNote(sessionRef.value, selectedText, noteText);
-  sessionRef.change(updated);
+  commitDocumentChange(updated);
   if (inputEl) inputEl.value = '';
   selectedText = '';
   selectionRect = null;
@@ -1237,27 +1957,94 @@ async function bootstrap(): Promise<void> {
   document.getElementById('rr-clear-selection')?.addEventListener('click', () => {
     selectedText = '';
     selectionRect = null;
+    lastReadingSelection = null;
     window.getSelection()?.removeAllRanges();
     const pop = document.getElementById('rr-popover');
     if (pop) pop.hidden = true;
   });
 
+  document.getElementById('rr-pop-mode-refine')?.addEventListener('click', () => {
+    popoverMode = 'refine';
+    if (sessionRef) updatePopover(parseDocMeta(sessionRef.value));
+  });
+  document.getElementById('rr-pop-mode-ask')?.addEventListener('click', () => {
+    popoverMode = 'ask';
+    if (sessionRef) updatePopover(parseDocMeta(sessionRef.value));
+  });
+
   const refineInput = document.getElementById('rr-refine-input') as HTMLInputElement | null;
   document.getElementById('rr-send-refine')?.addEventListener('click', () => {
-    void sendRefineInstruction(refineInput?.value || '');
+    void sendRefineInstruction(refineInput?.value || '', popoverMode);
   });
   refineInput?.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter' && !ev.shiftKey) {
       ev.preventDefault();
-      void sendRefineInstruction(refineInput.value);
+      void sendRefineInstruction(refineInput.value, popoverMode);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      selectedText = '';
+      selectionRect = null;
+      const pop = document.getElementById('rr-popover');
+      if (pop) pop.hidden = true;
     }
   });
 
-  document.getElementById('rr-review-content')?.addEventListener('mouseup', () => {
+  const reviewRoot = document.getElementById('rr-review-content');
+  reviewRoot?.addEventListener('mouseup', () => {
     setTimeout(captureSelection, 20);
   });
+  reviewRoot?.addEventListener('contextmenu', (ev) => {
+    openObsidianContextMenu(ev);
+  });
+
+  // Dismiss context menu on outside click, scroll, blur, or Escape
+  document.addEventListener('click', (ev) => {
+    if (!ctxMenuOpen) return;
+    const menu = document.getElementById('rr-ctx-menu');
+    if (menu && ev.target instanceof Node && menu.contains(ev.target)) return;
+    closeContextMenu();
+  });
+  document.getElementById('rr-review-wrap')?.addEventListener('scroll', () => {
+    if (ctxMenuOpen) closeContextMenu();
+  });
+  window.addEventListener('blur', () => {
+    if (ctxMenuOpen) closeContextMenu();
+  });
+
+  // Global Reading-Mode Undo/Redo (⌘Z / ⇧⌘Z) & Markdown shortcuts (⌘B, ⌘I, ⇧⌘H, ⌘E, ⇧⌘X, ⌘L, ⌘K)
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && ctxMenuOpen) {
+      ev.preventDefault();
+      closeContextMenu();
+      return;
+    }
+    if (currentMode !== 'review' || !sessionRef || sessionRef.readOnly) return;
+    const active = document.activeElement;
+    if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || (active as HTMLElement).isContentEditable)) {
+      return;
+    }
+    const undoRedo = matchUndoRedoShortcut(ev);
+    if (undoRedo) {
+      ev.preventDefault();
+      closeContextMenu();
+      if (undoRedo === 'undo') performDocumentUndo();
+      else performDocumentRedo();
+      return;
+    }
+    const fmt = matchMarkdownShortcut(ev);
+    if (!fmt) return;
+    const selInfo = getActiveReadingSelection();
+    if (!selInfo) return;
+    ev.preventDefault();
+    closeContextMenu();
+    applyReadingSelectionFormat(fmt, selInfo);
+  });
+
   const sourceArea = document.getElementById('rr-source-editor') as HTMLTextAreaElement | null;
   sourceArea?.addEventListener('mouseup', () => setTimeout(captureSelection, 20));
+  if (sourceArea) {
+    bindMarkdownTextareaShortcuts(sourceArea);
+  }
   sourceArea?.addEventListener('input', () => {
     if (sessionRef && !sessionRef.readOnly && sourceArea) {
       sessionRef.change(sourceArea.value);
@@ -1285,7 +2072,9 @@ async function bootstrap(): Promise<void> {
     renderActiveView(sessionRef.value);
     if (sourceArea) sourceArea.readOnly = sessionRef.readOnly;
     sessionRef.onReplace((next) => {
+      docHistory.clearRedo();
       editingBlockId = null;
+      editingSelectNeedle = '';
       renderActiveView(next);
       setBanner('info', '检测到外部更新，已合并（个人批注保护区已保留）。');
       void refreshLiveContext();

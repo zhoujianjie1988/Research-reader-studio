@@ -1,6 +1,11 @@
 import { DOMPurify, MarkdownIt, hljs } from '../vendor/md-core.mjs';
 import { renderToString as katexRender } from '../vendor/katex-bundle.mjs';
 import { parseMarkdownBlocks, type MarkdownBlock } from '../workbench/canvas.ts';
+import {
+  applyTextareaFormat,
+  applyTextareaValuePreservingUndo,
+  type MdFormatKind,
+} from '../editor/md-format.ts';
 
 export type MermaidRenderFn = (
   code: string,
@@ -659,37 +664,32 @@ export function createBlockFormatToolbar(
 ): HTMLElement {
   const bar = document.createElement('div');
   bar.className = 'blk-fmt-bar';
-  const wrapSelection = (before: string, after: string, fallbackText = '文字') => {
+  const applyFmt = (kind: MdFormatKind) => {
     const start = textarea.selectionStart ?? 0;
     const end = textarea.selectionEnd ?? start;
-    const val = textarea.value;
-    const selected = val.slice(start, end) || fallbackText;
-    textarea.value = `${val.slice(0, start)}${before}${selected}${after}${val.slice(end)}`;
-    textarea.focus();
-    const cursorStart = start + before.length;
-    textarea.setSelectionRange(cursorStart, cursorStart + selected.length);
-    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    const res = applyTextareaFormat(textarea.value, start, end, kind);
+    applyTextareaValuePreservingUndo(textarea, res.value, res.selectionStart, res.selectionEnd);
     onMutate?.();
   };
   const prefixLine = (prefix: string) => {
     const start = textarea.selectionStart ?? 0;
     const val = textarea.value;
     const lineStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
-    textarea.value = `${val.slice(0, lineStart)}${prefix}${val.slice(lineStart)}`;
-    textarea.focus();
-    textarea.setSelectionRange(start + prefix.length, start + prefix.length);
-    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    const nextVal = `${val.slice(0, lineStart)}${prefix}${val.slice(lineStart)}`;
+    applyTextareaValuePreservingUndo(textarea, nextVal, start + prefix.length, start + prefix.length);
     onMutate?.();
   };
   const actions: Array<{ label: string; title: string; run: () => void }> = [
-    { label: 'B', title: '加粗 **…**', run: () => wrapSelection('**', '**', '加粗文本') },
-    { label: 'I', title: '斜体 *…*', run: () => wrapSelection('*', '*', '斜体文本') },
-    { label: '高亮', title: '荧光高亮 ==…==', run: () => wrapSelection('==', '==', '重点') },
-    { label: '代码', title: '行内代码', run: () => wrapSelection('`', '`', 'code') },
-    { label: '双链', title: 'Obsidian 双链 [[…]]', run: () => wrapSelection('[[', ']]', '笔记标题') },
+    { label: 'B', title: '加粗 **…** (⌘B)', run: () => applyFmt('bold') },
+    { label: 'I', title: '斜体 *…* (⌘I)', run: () => applyFmt('italic') },
+    { label: '高亮', title: '荧光高亮 ==…== (⇧⌘H)', run: () => applyFmt('highlight') },
+    { label: '代码', title: '行内代码 `…` (⌘E)', run: () => applyFmt('code') },
+    { label: '双链', title: 'Obsidian 双链 [[…]] (⌘L)', run: () => applyFmt('wikilink') },
+    { label: '链接', title: '外部链接 […](url) (⌘K)', run: () => applyFmt('link') },
     { label: '引用', title: '引用块 > ', run: () => prefixLine('> ') },
-    { label: 'Callout', title: '提示框 > [!summary]', run: () => prefixLine('> [!summary] 标题\n> ') },
+    { label: 'Callout', title: '提示框 > [!note]', run: () => prefixLine('> [!note] 概念小贴士\n> ') },
     { label: '任务', title: '任务项 - [ ] ', run: () => prefixLine('- [ ] ') },
+    { label: '清格式', title: '清除选中行内格式', run: () => applyFmt('clear') },
   ];
   for (const act of actions) {
     const btn = document.createElement('button');

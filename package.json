@@ -53,7 +53,7 @@
   ],
   "scripts": {
     "build:vendor": "node scripts/build-vendor.mjs",
-    "test": "node --test tests/core.test.mjs tests/mcp-cli.test.mjs tests/dsh-plugin.test.mjs tests/install.test.mjs tests/sources-fetch.test.mjs",
+    "test": "node --test tests/core.test.mjs tests/editor-format.test.mjs tests/mcp-cli.test.mjs tests/dsh-plugin.test.mjs tests/install.test.mjs tests/sources-fetch.test.mjs",
     "test:core": "node --test tests/core.test.mjs",
     "test:mcp": "node --test tests/mcp-cli.test.mjs",
     "test:dsh": "node --test tests/dsh-plugin.test.mjs",
