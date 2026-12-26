@@ -5,6 +5,7 @@ import type {
   FileSyncConfig,
   LibrarySnapshot,
   LintResult,
+  PartialSourceOverlapItem,
   PendingPatchProposal,
   ReadStatus,
   ResearchDepth,
@@ -113,9 +114,17 @@ function emptySourceForm(kind: SourceFormDraft['kind'] = 'site_whitelist'): Sour
   };
 }
 
+type BannerAction = {
+  label: string;
+  onClick: (btn: HTMLButtonElement) => void | Promise<void>;
+  variant?: 'default' | 'primary';
+};
+
 type BannerState = {
   tone: 'ok' | 'warn' | 'err' | 'accent';
   text: string;
+  actions?: BannerAction[];
+  persistent?: boolean;
 };
 
 const QUICK_CHIPS: Array<{ label: string; kind: 'refine' | 'note'; instruction?: string }> = [
@@ -433,15 +442,101 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function setBanner(tone: BannerState['tone'], text: string, autoHideMs = 5500): void {
-  state.banner = { tone, text };
-  if (bannerTimer) clearTimeout(bannerTimer);
+function formatPartialOverlapHint(overlaps?: PartialSourceOverlapItem[]): string {
+  if (!Array.isArray(overlaps) || overlaps.length === 0) return '';
+  const titles = overlaps
+    .slice(0, 2)
+    .map((o) => `《${o.title}》`)
+    .join('、');
+  const more = overlaps.length > 2 ? ` 等 ${overlaps.length} 篇` : '';
+  return `（注：与 ${titles}${more} 共享部分参考来源）`;
+}
+
+function setBanner(
+  tone: BannerState['tone'],
+  text: string,
+  autoHideMs = 5500,
+  opts?: { actions?: BannerAction[]; persistent?: boolean }
+): void {
+  const persistent = opts?.persistent ?? autoHideMs <= 0;
+  state.banner = {
+    tone,
+    text,
+    actions: opts?.actions,
+    persistent,
+  };
+  if (bannerTimer) {
+    clearTimeout(bannerTimer);
+    bannerTimer = null;
+  }
   render();
-  if (autoHideMs > 0) {
+  if (autoHideMs > 0 && !persistent) {
     bannerTimer = setTimeout(() => {
+      bannerTimer = null;
       state.banner = null;
       render();
     }, autoHideMs);
+  }
+}
+
+async function performWorkbenchIngest(
+  draftId: string,
+  targetDir: string,
+  opts?: { allowDuplicate?: boolean; keepBoth?: boolean }
+): Promise<boolean> {
+  try {
+    const res = await orca.plugin.request('article.ingest', {
+      draftId,
+      targetDir,
+      ...(opts?.allowDuplicate ? { allowDuplicate: true } : {}),
+      ...(opts?.keepBoth ? { keepBoth: true } : {}),
+    });
+    if (!res?.ok) {
+      if (res?.code === 'DUPLICATE_SOURCE') {
+        const dupTitle = res.duplicateTitle || res.existing?.title || '';
+        const conflictText = dupTitle
+          ? `该主要来源已入库为《${dupTitle}》，默认不重复入库；如需保留两份可点击右侧按钮。`
+          : res.error || res.message || '该主要来源已入库，默认不重复入库。';
+        setBanner('warn', conflictText, 0, {
+          persistent: true,
+          actions: [
+            {
+              label: '仍保留两份入库',
+              onClick: async (retryBtn) => {
+                retryBtn.disabled = true;
+                retryBtn.textContent = '入库中…';
+                const retriedOk = await performWorkbenchIngest(draftId, targetDir, {
+                  allowDuplicate: true,
+                  keepBoth: true,
+                });
+                if (!retriedOk) {
+                  retryBtn.disabled = false;
+                  retryBtn.textContent = '仍保留两份入库';
+                }
+              },
+            },
+          ],
+        });
+        return false;
+      }
+      const rawErr = res?.error || res?.message || '未知错误';
+      const errText = rawErr.startsWith('入库失败') ? rawErr : `入库失败：${rawErr}`;
+      setBanner('err', errText, 15000);
+      return false;
+    }
+    const finalDir = res.article?.storageDir || targetDir;
+    if (res.article?.id) state.activeArticleId = res.article.id;
+    await loadSnapshot({ silent: true });
+    await refreshActiveArticle();
+    const overlapNote = formatPartialOverlapHint(res.partialSourceOverlap);
+    const okText = opts?.keepBoth
+      ? `✓ 已保留两份并入库至「${finalDir}」${overlapNote}`
+      : `✓ 已入库至「${finalDir}」（原草稿已清理）${overlapNote}`;
+    setBanner('ok', okText, 9000);
+    return true;
+  } catch (err) {
+    setBanner('err', `入库失败：${err instanceof Error ? err.message : String(err)}`, 15000);
+    return false;
   }
 }
 
@@ -1142,14 +1237,34 @@ function appendMetaBadges(container: HTMLElement, article: ArticleRecord): void 
 function renderBanner(): HTMLElement | null {
   if (!state.banner) return null;
   const b = el('div', `banner ${state.banner.tone}`);
-  b.appendChild(el('span', 'grow', state.banner.text));
-  const x = el('button', 'ghost', '✕');
-  x.style.padding = '1px 5px';
+  b.appendChild(el('span', 'banner-text grow', state.banner.text));
+  const controls = el('div', 'banner-controls');
+  if (state.banner.actions && state.banner.actions.length > 0) {
+    for (const act of state.banner.actions) {
+      const btn = el(
+        'button',
+        act.variant === 'primary' ? 'banner-action primary' : 'banner-action',
+        act.label
+      );
+      btn.type = 'button';
+      btn.addEventListener('click', () => void act.onClick(btn));
+      controls.appendChild(btn);
+    }
+  }
+  const x = el('button', 'ghost banner-close', '×');
+  x.type = 'button';
+  x.title = '关闭提示';
+  x.setAttribute('aria-label', '关闭提示');
   x.addEventListener('click', () => {
+    if (bannerTimer) {
+      clearTimeout(bannerTimer);
+      bannerTimer = null;
+    }
     state.banner = null;
     render();
   });
-  b.appendChild(x);
+  controls.appendChild(x);
+  b.appendChild(controls);
   return b;
 }
 
@@ -1251,7 +1366,7 @@ function renderHomeView(root: HTMLElement): void {
   const readySrcCount = (snap.sourcesSnapshot?.sources || []).filter((s) => s.status === 'ready').length;
   const tabs = el('div', 'tabs');
   const switchTab = (next: HomeTab) => {
-    if (state.homeTab !== next && state.banner && state.banner.tone !== 'err') {
+    if (state.homeTab !== next && state.banner && state.banner.tone !== 'err' && !state.banner.persistent) {
       state.banner = null;
     }
     state.homeTab = next;
@@ -4178,22 +4293,7 @@ function renderCanvasView(root: HTMLElement): void {
         ingBtn.disabled = true;
         ingBtn.textContent = '入库中…';
         try {
-          const res = await orca.plugin.request('article.ingest', {
-            draftId: art.id,
-            targetDir,
-          });
-          if (!res?.ok) {
-            setBanner(res?.code === 'DUPLICATE_SOURCE' ? 'warn' : 'err', res?.message || '入库失败');
-            return;
-          }
-          succeeded = true;
-          const finalDir = res.article?.storageDir || targetDir;
-          if (res.article?.id) state.activeArticleId = res.article.id;
-          await loadSnapshot({ silent: true });
-          await refreshActiveArticle();
-          setBanner('ok', `✓ 已入库至「${finalDir}」（原草稿已清理）`);
-        } catch (err) {
-          setBanner('err', `入库失败：${err instanceof Error ? err.message : String(err)}`);
+          succeeded = await performWorkbenchIngest(art.id, targetDir);
         } finally {
           if (!succeeded) {
             ingBtn.disabled = false;
@@ -4532,22 +4632,7 @@ function renderCanvasView(root: HTMLElement): void {
       ingBtn.disabled = true;
       ingBtn.textContent = '入库中…';
       try {
-        const res = await orca.plugin.request('article.ingest', {
-          draftId: art.id,
-          targetDir,
-        });
-        if (!res?.ok) {
-          setBanner(res?.code === 'DUPLICATE_SOURCE' ? 'warn' : 'err', res?.message || '入库失败');
-          return;
-        }
-        succeeded = true;
-        const finalDir = res.article?.storageDir || targetDir;
-        if (res.article?.id) state.activeArticleId = res.article.id;
-        await loadSnapshot({ silent: true });
-        await refreshActiveArticle();
-        setBanner('ok', `✓ 已入库至「${finalDir}」（原草稿已清理）`);
-      } catch (err) {
-        setBanner('err', `入库失败：${err instanceof Error ? err.message : String(err)}`);
+        succeeded = await performWorkbenchIngest(art.id, targetDir);
       } finally {
         if (!succeeded) {
           sel.disabled = false;

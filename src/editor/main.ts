@@ -32,7 +32,11 @@ import {
   MD_FORMAT_LABELS,
   type MdFormatKind,
 } from './md-format.ts';
-import type { EditorResolveContextOutput, PendingPatchProposal } from '../protocol';
+import type {
+  EditorResolveContextOutput,
+  PartialSourceOverlapItem,
+  PendingPatchProposal,
+} from '../protocol';
 
 type EditorMode = 'review' | 'source';
 type PopoverMode = 'refine' | 'ask';
@@ -171,30 +175,60 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+type BannerAction = {
+  label: string;
+  onClick: (btn: HTMLButtonElement) => void | Promise<void>;
+  className?: string;
+};
+
+function formatPartialOverlapHint(overlaps?: PartialSourceOverlapItem[]): string {
+  if (!Array.isArray(overlaps) || overlaps.length === 0) return '';
+  const titles = overlaps
+    .slice(0, 2)
+    .map((o) => `《${o.title}》`)
+    .join('、');
+  const more = overlaps.length > 2 ? ` 等 ${overlaps.length} 篇` : '';
+  return `（注：与 ${titles}${more} 共享部分参考来源）`;
+}
+
 function setBanner(
   kind: 'info' | 'success' | 'warning' | 'error',
   text: string,
   ttl = 5000,
-  opts?: { dismissible?: boolean }
+  opts?: { dismissible?: boolean; actions?: BannerAction[] }
 ): void {
   const bar = document.getElementById('rr-banner');
   if (!bar) return;
   bar.className = `rr-banner rr-banner-${kind}`;
   bar.replaceChildren();
   bar.appendChild(el('span', 'rr-banner-text', text));
-  if (opts?.dismissible !== false) {
-    const closeBtn = el('button', 'rr-banner-close', '×');
-    closeBtn.type = 'button';
-    closeBtn.title = '关闭提示';
-    closeBtn.setAttribute('aria-label', '关闭提示');
-    closeBtn.addEventListener('click', () => {
-      if (statusTimer) {
-        clearTimeout(statusTimer);
-        statusTimer = null;
+  const hasActions = Boolean(opts?.actions && opts.actions.length > 0);
+  const dismissible = opts?.dismissible !== false;
+  if (hasActions || dismissible) {
+    const controls = el('div', 'rr-banner-controls');
+    if (opts?.actions) {
+      for (const action of opts.actions) {
+        const btn = el('button', action.className || 'rr-banner-action', action.label);
+        btn.type = 'button';
+        btn.addEventListener('click', () => void action.onClick(btn));
+        controls.appendChild(btn);
       }
-      bar.hidden = true;
-    });
-    bar.appendChild(closeBtn);
+    }
+    if (dismissible) {
+      const closeBtn = el('button', 'rr-banner-close', '×');
+      closeBtn.type = 'button';
+      closeBtn.title = '关闭提示';
+      closeBtn.setAttribute('aria-label', '关闭提示');
+      closeBtn.addEventListener('click', () => {
+        if (statusTimer) {
+          clearTimeout(statusTimer);
+          statusTimer = null;
+        }
+        bar.hidden = true;
+      });
+      controls.appendChild(closeBtn);
+    }
+    bar.appendChild(controls);
   }
   bar.hidden = false;
   if (statusTimer) {
@@ -611,14 +645,21 @@ function updateToolbar(meta: DocMeta, overrides?: { ingested?: boolean; storageD
       const btnIngest = el('button', 'rr-primary', '📥 入库');
       btnIngest.type = 'button';
       btnIngest.title = '归档入库到所选 Obsidian 目录并自动清理同信源草稿';
-      btnIngest.addEventListener('click', async () => {
-        const targetDir = sel.value || defDir;
+      const runEditorIngest = async (
+        targetDir: string,
+        ingestOpts?: { allowDuplicate?: boolean; keepBoth?: boolean }
+      ): Promise<boolean> => {
         let succeeded = false;
         sel.disabled = true;
         btnIngest.disabled = true;
         btnIngest.textContent = '入库中…';
         try {
-          const res = await orca.plugin.request('article.ingest', { draftId: meta.id, targetDir });
+          const res = await orca.plugin.request('article.ingest', {
+            draftId: meta.id,
+            targetDir,
+            ...(ingestOpts?.allowDuplicate ? { allowDuplicate: true } : {}),
+            ...(ingestOpts?.keepBoth ? { keepBoth: true } : {}),
+          });
           if (res?.ok) {
             succeeded = true;
             const finalDir = res.article?.storageDir || targetDir;
@@ -629,12 +670,16 @@ function updateToolbar(meta: DocMeta, overrides?: { ingested?: boolean; storageD
                 article: res.article
                   ? res.article
                   : liveCtx.article
-                    ? { ...liveCtx.article, ingested: true, isDraft: false, storageDir: finalDir }
+                    ? { ...liveCtx.article, id: finalId, ingested: true, isDraft: false, storageDir: finalDir }
                     : liveCtx.article,
               };
             }
-            updateToolbar({ ...meta, ingested: true }, { ingested: true, storageDir: finalDir });
-            setBanner('success', `✓ 已入库至「${finalDir}」（原草稿已清理）`, 12000, { dismissible: true });
+            updateToolbar({ ...meta, id: finalId, ingested: true }, { ingested: true, storageDir: finalDir });
+            const overlapNote = formatPartialOverlapHint(res.partialSourceOverlap);
+            const okText = ingestOpts?.keepBoth
+              ? `✓ 已保留两份并入库至「${finalDir}」${overlapNote}`
+              : `✓ 已入库至「${finalDir}」（原草稿已清理）${overlapNote}`;
+            setBanner('success', okText, 12000, { dismissible: true });
             try {
               await orca.plugin.request('editor.openTarget', { kind: 'article', id: finalId });
             } catch {
@@ -645,17 +690,47 @@ function updateToolbar(meta: DocMeta, overrides?: { ingested?: boolean; storageD
             } catch {
               // keep optimistic ingested toolbar state and banner intact
             }
-          } else {
-            const tone = res?.code === 'DUPLICATE_SOURCE' ? 'warning' : 'error';
-            setBanner(tone, res?.message || '入库失败', 10000, { dismissible: true });
+            return true;
           }
+          if (res?.code === 'DUPLICATE_SOURCE') {
+            const dupTitle = res.duplicateTitle || res.existing?.title || '';
+            const conflictMsg = dupTitle
+              ? `该主要来源已入库为《${dupTitle}》，默认不重复入库；如需保留两份可点击右侧按钮。`
+              : res.error || res.message || '该主要来源已入库，默认不重复入库。';
+            setBanner('warning', conflictMsg, 0, {
+              dismissible: true,
+              actions: [
+                {
+                  label: '仍保留两份入库',
+                  onClick: async (retryBtn) => {
+                    retryBtn.disabled = true;
+                    retryBtn.textContent = '入库中…';
+                    const ok = await runEditorIngest(targetDir, {
+                      allowDuplicate: true,
+                      keepBoth: true,
+                    });
+                    if (!ok) {
+                      retryBtn.disabled = false;
+                      retryBtn.textContent = '仍保留两份入库';
+                    }
+                  },
+                },
+              ],
+            });
+            return false;
+          }
+          const rawErr = res?.error || res?.message || '未知错误';
+          const errMsg = rawErr.startsWith('入库失败') ? rawErr : `入库失败：${rawErr}`;
+          setBanner('error', errMsg, 15000, { dismissible: true });
+          return false;
         } catch (err) {
           setBanner(
             'error',
             `入库失败：${err instanceof Error ? err.message : String(err)}`,
-            10000,
+            15000,
             { dismissible: true }
           );
+          return false;
         } finally {
           if (!succeeded) {
             sel.disabled = false;
@@ -663,6 +738,10 @@ function updateToolbar(meta: DocMeta, overrides?: { ingested?: boolean; storageD
             btnIngest.textContent = '📥 入库';
           }
         }
+      };
+      btnIngest.addEventListener('click', () => {
+        const targetDir = sel.value || defDir;
+        void runEditorIngest(targetDir);
       });
       ig.appendChild(igLabel);
       ig.appendChild(sel);

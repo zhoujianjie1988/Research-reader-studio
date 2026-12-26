@@ -609,7 +609,7 @@ export function getLibraryStats(config: ResearchConfig): LibraryStats;
 export function findDuplicateBySource(
   config: ResearchConfig,
   sourceUrlOrFingerprint: string,
-  options?: { excludeId?: string }
+  options?: { excludeId?: string; includeArchived?: boolean }
 ): ArticleRecord | null;
 export function listVaultFiles(
   config: ResearchConfig,
@@ -646,11 +646,19 @@ export function createDraft(
   article?: ArticleRecord | null;
   existing?: ArticleRecord;
 };
+export interface PartialSourceOverlapItem {
+  articleId: string;
+  title: string;
+  relPath: string;
+  overlappedUrls: string[];
+}
+
 export function ingestArticle(
   config: ResearchConfig,
   payload: IngestArticlePayload
 ): OperationResult & {
   id?: string;
+  error?: string;
   filePath?: string;
   fileUrl?: string;
   markdownLink?: string;
@@ -662,6 +670,12 @@ export function ingestArticle(
   cleanedDraftPaths?: string[];
   article?: ArticleRecord | null;
   existing?: ArticleRecord;
+  duplicateArticleId?: string;
+  duplicateTitle?: string;
+  duplicateRelPath?: string;
+  overlappedUrls?: string[];
+  warnings?: string[];
+  partialSourceOverlap?: PartialSourceOverlapItem[];
 };
 export function saveUserDirectEdit(
   config: ResearchConfig,

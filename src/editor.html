@@ -315,21 +315,61 @@
 
       .rr-banner {
         margin: 8px 14px 0;
-        padding: 6px 10px;
-        border-radius: 6px;
+        padding: 7px 10px;
+        border-radius: 8px;
         font-size: 12px;
+        line-height: 1.45;
         border: 1px solid var(--rr-border);
         background: var(--rr-surface);
         flex-shrink: 0;
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 10px;
+        gap: 6px 10px;
+        max-width: calc(100% - 28px);
+        box-sizing: border-box;
       }
       .rr-banner-text {
-        flex: 1;
+        flex: 1 1 200px;
         min-width: 0;
+        overflow-wrap: anywhere;
         word-break: break-word;
+      }
+      .rr-banner-controls {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        flex-shrink: 0;
+        max-width: 100%;
+        margin-left: auto;
+      }
+      .rr-banner-action {
+        border: 1px solid currentColor;
+        background: rgba(255, 255, 255, 0.08);
+        color: inherit;
+        border-radius: 999px;
+        padding: 3px 10px;
+        font-size: 11.5px;
+        font-weight: 500;
+        line-height: 1.3;
+        cursor: pointer;
+        white-space: nowrap;
+        max-width: 100%;
+      }
+      html.light .rr-banner-action {
+        background: rgba(24, 24, 27, 0.05);
+      }
+      .rr-banner-action:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.16);
+      }
+      html.light .rr-banner-action:hover:not(:disabled) {
+        background: rgba(24, 24, 27, 0.1);
+      }
+      .rr-banner-action:disabled {
+        opacity: 0.6;
+        cursor: wait;
       }
       .rr-banner-close {
         flex-shrink: 0;
@@ -852,6 +892,7 @@
         }
         .rr-banner {
           margin: 6px 10px 0;
+          max-width: calc(100% - 20px);
           align-items: flex-start;
         }
         .rr-strip {
@@ -868,6 +909,14 @@
         }
         .rr-ingest-group .rr-dir-select {
           flex: 1 1 120px;
+        }
+        .rr-banner-controls {
+          width: 100%;
+          justify-content: flex-end;
+        }
+        .rr-banner-action {
+          white-space: normal;
+          text-align: center;
         }
         .rr-badge {
           max-width: 100%;
@@ -886,9 +935,14 @@
         .rr-ingest-group .rr-dir-select {
           font-size: 14px;
         }
+        .rr-banner-action {
+          min-height: 34px;
+          padding: 6px 12px;
+          font-size: 12.5px;
+        }
         .rr-banner-close {
-          min-width: 30px;
-          min-height: 30px;
+          min-width: 32px;
+          min-height: 32px;
         }
         .rr-popover { left: 10px !important; right: 10px !important; top: auto !important; bottom: 12px !important; width: auto; }
         .rr-block-tools { opacity: 1; pointer-events: auto; position: static; justify-content: flex-end; margin-bottom: 4px; }

@@ -114,6 +114,7 @@ function copyAttachmentsAndRewrite({
   articleId,
   body,
   sourceDraftAssetDir,
+  sourceDraftId,
 }) {
   let nextBody = body;
   let copiedCount = 0;
@@ -121,9 +122,9 @@ function copyAttachmentsAndRewrite({
   const rewriteRef = (oldRef, fileName) => {
     const escapedOld = escapeRegExp(oldRef);
     if (mode === 'vault-wiki') {
-      const mdImgRe = new RegExp(`!\\[[^\\]]*\\]\\(${escapedOld}\\)`, 'g');
+      const mdImgRe = new RegExp(`!\\[[^\\]]*\\]\\((?:\\./)?${escapedOld}\\)`, 'g');
       nextBody = nextBody.replace(mdImgRe, `![[${fileName}]]`);
-      const wikiImgRe = new RegExp(`!\\[\\[${escapedOld}(?:\\|[^\\]]*)?\\]\\]`, 'g');
+      const wikiImgRe = new RegExp(`!\\[\\[(?:\\./)?${escapedOld}(?:\\|[^\\]]*)?\\]\\]`, 'g');
       nextBody = nextBody.replace(wikiImgRe, `![[${fileName}]]`);
       if (nextBody.includes(oldRef)) {
         nextBody = nextBody.split(oldRef).join(`![[${fileName}]]`);
@@ -135,6 +136,10 @@ function copyAttachmentsAndRewrite({
   };
 
   if (sourceDraftAssetDir && fs.existsSync(sourceDraftAssetDir)) {
+    const oldDraftId =
+      (typeof sourceDraftId === 'string' && sourceDraftId.trim()) ||
+      path.basename(sourceDraftAssetDir);
+    const refIds = Array.from(new Set([articleId, oldDraftId].filter(Boolean)));
     const entries = fs.readdirSync(sourceDraftAssetDir, { withFileTypes: true });
     for (const entry of entries) {
       if (!entry.isFile()) continue;
@@ -146,11 +151,18 @@ function copyAttachmentsAndRewrite({
       const finalName = path.basename(destPath);
       copiedCount += 1;
 
-      const draftRelRef = `assets/${articleId}/${entry.name}`;
-      if (mode === 'vault-wiki') {
-        rewriteRef(draftRelRef, finalName);
-      } else if (finalName !== entry.name) {
-        rewriteRef(draftRelRef, finalName);
+      const encodedName = encodeURI(entry.name);
+      const nameVariants = encodedName !== entry.name ? [entry.name, encodedName] : [entry.name];
+      for (const refId of refIds) {
+        const needsRelativeRewrite = refId !== articleId || finalName !== entry.name;
+        for (const nameVariant of nameVariants) {
+          const draftRelRef = `assets/${refId}/${nameVariant}`;
+          if (mode === 'vault-wiki') {
+            rewriteRef(draftRelRef, finalName);
+          } else if (needsRelativeRewrite) {
+            rewriteRef(draftRelRef, finalName);
+          }
+        }
       }
     }
   }
@@ -203,21 +215,19 @@ function appendVersionSuffix(title, versionSuffix) {
 
 function findMatchingDraftsBySource(config, sourceFingerprint, sources = [], excludeId = undefined) {
   const drafts = scanLibrary(config, { ingested: 'false', includeArchived: false });
-  const normSources = new Set(
-    (Array.isArray(sources) ? sources : [])
-      .map((s) => normalizeSourceUrl(String(s || '')))
-      .filter(Boolean)
-  );
+  const normSources = (Array.isArray(sources) ? sources : [])
+    .map((s) => normalizeSourceUrl(String(s || '')))
+    .filter(Boolean);
+  const primarySource = normSources[0] || '';
   return drafts.filter((item) => {
     if (!item.isDraft) return false;
     if (excludeId && item.id === excludeId) return false;
     if (sourceFingerprint && item.sourceFingerprint && item.sourceFingerprint === sourceFingerprint) {
       return true;
     }
-    if (normSources.size > 0) {
-      for (const s of item.sources || []) {
-        if (normSources.has(normalizeSourceUrl(s))) return true;
-      }
+    if (primarySource) {
+      const itemNorms = (item.sources || []).map((s) => normalizeSourceUrl(s)).filter(Boolean);
+      if (itemNorms[0] && itemNorms[0] === primarySource) return true;
     }
     return false;
   });
@@ -278,11 +288,13 @@ export function createDraft(config, payload = {}) {
         }
       }
     } else if (sources.length > 0) {
+      const normalizedSources = sources.map((s) => normalizeSourceUrl(s)).filter(Boolean);
+      const primarySource = normalizedSources[0] || '';
       const existingIngested = scanLibrary(config, { ingested: 'true', includeArchived: false }).find(
         (item) => {
           if (item.sourceFingerprint && item.sourceFingerprint === sourceFingerprint) return true;
-          const itemSources = new Set((item.sources || []).map((s) => normalizeSourceUrl(s)));
-          return sources.some((s) => itemSources.has(normalizeSourceUrl(s)));
+          const itemPrimary = (item.sources || []).map((s) => normalizeSourceUrl(s)).filter(Boolean)[0] || '';
+          return Boolean(primarySource && itemPrimary && primarySource === itemPrimary);
         }
       );
       if (existingIngested) {
@@ -469,23 +481,71 @@ export function ingestArticle(config, payload = {}) {
       ? draftRecord.sourceFingerprint
       : computeSourceFingerprint(sources, rawTitle));
 
+  const partialSourceOverlap = [];
   if (!allowDuplicate) {
-    let existing = findDuplicateBySource(effectiveConfig, sourceFingerprint, {
-      excludeId: draftRecord ? draftRecord.id : undefined,
+    const excludeId = draftRecord ? draftRecord.id : undefined;
+    const normalizedSources = sources.map((s) => normalizeSourceUrl(s)).filter(Boolean);
+    const primarySource = normalizedSources[0] || '';
+    const ingestedArticles = scanLibrary(effectiveConfig, {
+      ingested: 'true',
+      includeArchived: false,
     });
-    if (!existing) {
-      for (const s of sources) {
-        existing = findDuplicateBySource(effectiveConfig, s, {
-          excludeId: draftRecord ? draftRecord.id : undefined,
+
+    let blockingFingerprintMatch = null;
+    let blockingPrimaryMatch = null;
+
+    for (const item of ingestedArticles) {
+      if (excludeId && item.id === excludeId) continue;
+      if (item.archived) continue;
+      if (item.isDraft && !item.ingested) continue;
+
+      const itemNormalizedSources = (item.sources || [])
+        .map((s) => normalizeSourceUrl(s))
+        .filter(Boolean);
+      const itemPrimarySource = itemNormalizedSources[0] || '';
+      const itemSourceSet = new Set(itemNormalizedSources);
+      const overlappedUrls = Array.from(
+        new Set(normalizedSources.filter((u) => itemSourceSet.has(u)))
+      );
+
+      const sameFingerprint = Boolean(
+        sourceFingerprint && item.sourceFingerprint && item.sourceFingerprint === sourceFingerprint
+      );
+      const samePrimary = Boolean(
+        primarySource && itemPrimarySource && primarySource === itemPrimarySource
+      );
+
+      if (sameFingerprint) {
+        if (!blockingFingerprintMatch) {
+          blockingFingerprintMatch = { item, overlappedUrls };
+        }
+      } else if (samePrimary) {
+        if (!blockingPrimaryMatch) {
+          blockingPrimaryMatch = { item, overlappedUrls };
+        }
+      } else if (overlappedUrls.length > 0) {
+        partialSourceOverlap.push({
+          articleId: item.id,
+          title: item.title,
+          relPath: item.relPath,
+          overlappedUrls,
         });
-        if (existing) break;
       }
     }
-    if (existing) {
+
+    const blocking = blockingFingerprintMatch || blockingPrimaryMatch;
+    if (blocking) {
+      const { item: existing, overlappedUrls } = blocking;
+      const errorMsg = `该主要来源已入库为《${existing.title}》（${existing.id}），默认不重复入库；如需保留两份，请启用 allowDuplicate / keepBoth 重试。`;
       return {
         ok: false,
         code: 'DUPLICATE_SOURCE',
-        message: `Source already ingested as "${existing.title}" (${existing.id})`,
+        error: errorMsg,
+        message: errorMsg,
+        duplicateArticleId: existing.id,
+        duplicateTitle: existing.title,
+        duplicateRelPath: existing.relPath,
+        overlappedUrls,
         existing,
       };
     }
@@ -508,6 +568,7 @@ export function ingestArticle(config, payload = {}) {
     articleId: id,
     body: sourceBody,
     sourceDraftAssetDir,
+    sourceDraftId: draftRecord ? draftRecord.id : undefined,
   });
   const finalBody = attResult.body;
   const lastAgentHash = computeBodyHash(finalBody);
@@ -587,7 +648,7 @@ export function ingestArticle(config, payload = {}) {
   const article = getArticleById(effectiveConfig, id, { includeBody: false, includeArchived: false });
   const fileUrl = article?.fileUrl || toFileUrl(destPath);
   const markdownLink = article?.markdownLink || buildMarkdownFileLink(title, destPath);
-  return {
+  const result = {
     ok: true,
     id,
     filePath: destPath,
@@ -601,6 +662,13 @@ export function ingestArticle(config, payload = {}) {
     cleanedDraftPaths,
     article,
   };
+  if (partialSourceOverlap.length > 0) {
+    result.partialSourceOverlap = partialSourceOverlap;
+    result.warnings = partialSourceOverlap.map(
+      (o) => `与已入库文章《${o.title}》（${o.articleId}）共享次要参考来源：${o.overlappedUrls.join('、')}`
+    );
+  }
+  return result;
 }
 
 export function setArticleStatus(config, { id, readStatus, reviewStatus, botChatId, tags } = {}) {

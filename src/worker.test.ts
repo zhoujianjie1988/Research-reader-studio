@@ -4,9 +4,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing';
 import {
+  archiveArticle,
   buildMarkdownFileLink,
   createDraft,
+  findDuplicateBySource,
   getArticleById,
+  ingestArticle,
   loadConfig,
   renderChatVisualHtml,
   renderWorkbenchVisualHtml,
@@ -1206,6 +1209,161 @@ test('worker handles special filenames with spaces, embedded .md, parens, quotes
   });
   assert.ok(wbHtml.includes('&quot;规则&quot;'));
   assert.ok(wbHtml.includes('AGENTS.md'));
+
+  assert.deepEqual(activeWorker.refusals, []);
+});
+
+test('deduplication separates exact/primary match from secondary URL overlap, excludes archived, prioritizes active ID over _archive, rewrites keepBoth assets, and forwards worker params as strict JSON', async () => {
+  const { host, vaultRoot } = setupSandbox();
+  const cfg = buildDefaultTestConfig(host);
+  activeWorker = await mountWorker(workerModule, { host });
+
+  // 1. Seed base ingested article with a primary URL and a shared secondary reference URL
+  const sharedRefUrl = 'https://arxiv.org/abs/2501.90001v1';
+  const baseDraft = createDraft(cfg, {
+    title: '基础研究基准论文',
+    sourceTitle: 'Base Benchmark Paper',
+    sourceType: 'paper',
+    sources: ['https://example.com/papers/base-primary', sharedRefUrl],
+    templateId: 'cross-insight',
+    body: '# 基础研究基准论文\n\n## 核心结论\n基准内容。\n\n## 个人批注与追问\n<!-- USER_NOTES_START -->\n<!-- USER_NOTES_END -->\n',
+  });
+  assert.equal(baseDraft.ok, true);
+  const baseIngest = await activeWorker.request('article.ingest', {
+    draftId: baseDraft.id,
+    targetDir: 'orca_文章解读',
+  });
+  assert.equal(baseIngest.ok, true);
+  assertStrictJson(baseIngest, 'article.ingest(base)');
+
+  // 2. Secondary URL overlap only (different sourceFingerprint and different primary sources[0]) -> succeeds with partialSourceOverlap & warnings
+  const secondaryOverlapDraft = createDraft(cfg, {
+    title: '跨领域应用新论文',
+    sourceTitle: 'Distinct Primary Paper',
+    sourceType: 'paper',
+    sources: ['https://example.com/papers/distinct-primary', sharedRefUrl],
+    templateId: 'cross-insight',
+    body: '# 跨领域应用新论文\n\n## 核心结论\n仅次要参考来源重叠。\n\n## 个人批注与追问\n<!-- USER_NOTES_START -->\n<!-- USER_NOTES_END -->\n',
+  });
+  assert.equal(secondaryOverlapDraft.ok, true);
+  const partialRes = await activeWorker.request('article.ingest', {
+    draftId: secondaryOverlapDraft.id,
+    targetDir: 'orca_文章解读',
+  });
+  assert.equal(partialRes.ok, true);
+  assert.equal(partialRes.code, undefined);
+  assert.ok(Array.isArray(partialRes.partialSourceOverlap) && partialRes.partialSourceOverlap.length === 1);
+  assert.equal(partialRes.partialSourceOverlap[0].articleId, baseDraft.id);
+  assert.equal(partialRes.partialSourceOverlap[0].title, '基础研究基准论文');
+  assert.deepEqual(partialRes.partialSourceOverlap[0].overlappedUrls, [sharedRefUrl]);
+  assert.ok(Array.isArray(partialRes.warnings) && partialRes.warnings.length === 1);
+  assertStrictJson(partialRes, 'article.ingest(partialSourceOverlap)');
+
+  // 3. Same primary source[0] (even with different secondary URL) -> blocked with DUPLICATE_SOURCE & structured fields
+  const imgSrc = path.join(tmpRoot, 'keep-both-fig.png');
+  fs.writeFileSync(imgSrc, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const samePrimaryDraft = createDraft(cfg, {
+    title: '主来源重复测试稿',
+    sourceTitle: 'Same Primary Draft',
+    sourceType: 'paper',
+    sources: ['https://example.com/papers/base-primary', 'https://example.com/refs/extra'],
+    templateId: 'cross-insight',
+    body: '# 主来源重复测试稿\n\n![图表]({{FIG}})\n\n## 个人批注与追问\n<!-- USER_NOTES_START -->\n<!-- USER_NOTES_END -->\n',
+    attachments: [{ srcPath: imgSrc, name: 'diagram.png', placeholder: '{{FIG}}' }],
+    keepBoth: true,
+  });
+  assert.equal(samePrimaryDraft.ok, true);
+  const oldDraftId = samePrimaryDraft.id!;
+
+  const blockedPrimary = await activeWorker.request('article.ingest', {
+    draftId: oldDraftId,
+    targetDir: 'orca_文章解读',
+  });
+  assert.equal(blockedPrimary.ok, false);
+  assert.equal(blockedPrimary.code, 'DUPLICATE_SOURCE');
+  assert.equal(blockedPrimary.duplicateArticleId, baseDraft.id);
+  assert.equal(blockedPrimary.duplicateTitle, '基础研究基准论文');
+  assert.ok(typeof blockedPrimary.duplicateRelPath === 'string' && blockedPrimary.duplicateRelPath.length > 0);
+  assert.deepEqual(blockedPrimary.overlappedUrls, ['https://example.com/papers/base-primary']);
+  assert.ok(typeof blockedPrimary.error === 'string' && blockedPrimary.error.includes('基础研究基准论文'));
+  assertStrictJson(blockedPrimary, 'article.ingest(duplicatePrimary)');
+
+  // 3b. Same exact sourceFingerprint (swapped URL order, different sources[0]) -> still blocked with DUPLICATE_SOURCE
+  const swappedFpDraft = createDraft(cfg, {
+    title: '同指纹乱序测试稿',
+    sourceTitle: 'Swapped Fingerprint Draft',
+    sourceType: 'paper',
+    sources: [sharedRefUrl, 'https://example.com/papers/base-primary'],
+    templateId: 'cross-insight',
+    body: '# 同指纹乱序测试稿\n\n正文。\n',
+    keepBoth: true,
+  });
+  assert.equal(swappedFpDraft.ok, true);
+  const blockedFp = await activeWorker.request('article.ingest', {
+    draftId: swappedFpDraft.id,
+    targetDir: 'orca_文章解读',
+  });
+  assert.equal(blockedFp.ok, false);
+  assert.equal(blockedFp.code, 'DUPLICATE_SOURCE');
+  assert.equal(blockedFp.duplicateArticleId, baseDraft.id);
+  assert.equal(blockedFp.duplicateTitle, '基础研究基准论文');
+  assertStrictJson(blockedFp, 'article.ingest(duplicateFingerprint)');
+
+  // 4. Retry with allowDuplicate + keepBoth + versionSuffix via worker -> allocates new ID & rewrites assets/<oldDraftId>/... to assets/<newId>/...
+  const keepBothRes = await activeWorker.request('article.ingest', {
+    draftId: oldDraftId,
+    targetDir: 'orca_文章解读',
+    allowDuplicate: true,
+    keepBoth: true,
+    versionSuffix: 'v2',
+  });
+  assert.equal(keepBothRes.ok, true);
+  assert.ok(keepBothRes.article?.id && keepBothRes.article.id !== oldDraftId);
+  assert.ok(keepBothRes.article.title.includes('v2'));
+  assertStrictJson(keepBothRes, 'article.ingest(keepBoth)');
+
+  const newArticle = getArticleById(cfg, keepBothRes.article.id);
+  assert.ok(newArticle);
+  assert.ok(newArticle.body.includes(`assets/${keepBothRes.article.id}/diagram.png`));
+  assert.equal(newArticle.body.includes(`assets/${oldDraftId}/diagram.png`), false);
+  assert.equal(
+    fs.existsSync(path.join(vaultRoot, 'orca_文章解读', 'assets', keepBothRes.article.id, 'diagram.png')),
+    true
+  );
+
+  // 5. Archived article must NOT trigger DUPLICATE_SOURCE and findDuplicateBySource excludes archived by default
+  const archTarget = createDraft(cfg, {
+    title: '即将归档的旧文',
+    sources: ['https://example.com/papers/will-archive'],
+    body: '# 即将归档的旧文\n正文\n',
+  });
+  assert.equal(archTarget.ok, true);
+  const archIngested = ingestArticle(cfg, { draftId: archTarget.id });
+  assert.equal(archIngested.ok, true);
+  const archRes = archiveArticle(cfg, { id: archTarget.id! });
+  assert.equal(archRes.ok, true);
+  assert.equal(findDuplicateBySource(cfg, 'https://example.com/papers/will-archive'), null);
+
+  const reIngestAfterArchive = ingestArticle(cfg, {
+    title: '归档后重新入库',
+    sources: ['https://example.com/papers/will-archive'],
+    body: '# 归档后重新入库\n正文\n',
+  });
+  assert.equal(reIngestAfterArchive.ok, true);
+
+  // 6. Shadowing check: drafts/_archive/Untitled Draft.md sharing the same ID must NOT mask active ingested Vault article
+  const draftArchiveDir = path.join(cfg.draftsDir, '_archive');
+  fs.mkdirSync(draftArchiveDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(draftArchiveDir, 'Untitled Draft.md'),
+    `---\nid: ${baseDraft.id}\ntitle: Untitled Draft\ningested: false\narchived: true\n---\n\n空归档草稿\n`,
+    'utf8'
+  );
+  const lookedUp = getArticleById(cfg, baseDraft.id!, { includeBody: true, includeArchived: true });
+  assert.ok(lookedUp);
+  assert.equal(lookedUp.archived, false);
+  assert.equal(lookedUp.ingested, true);
+  assert.equal(lookedUp.title, '基础研究基准论文');
 
   assert.deepEqual(activeWorker.refusals, []);
 });

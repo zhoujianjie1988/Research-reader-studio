@@ -23,6 +23,7 @@ import {
   diffTemplateVersions,
   discoverObsidianVaults,
   enqueueInboxItem,
+  findDuplicateBySource,
   getArticleById,
   getLibraryStats,
   getTemplate,
@@ -1618,5 +1619,119 @@ describe('lint, templates, and inbox', () => {
     assert.equal(html.includes('alert(3)'), false);
     assert.equal(html.includes('<foreignObject'), false);
     assert.equal(html.includes('&lt;div style='), false);
+  });
+
+  it('distinguishes primary/fingerprint duplicates from secondary URL overlap, excludes archived items, prioritizes active ID over _archive, and rewrites keepBoth draft assets', () => {
+    const { root, config, vaultRoot } = makeSandbox();
+    const sharedSecondary = 'https://arxiv.org/abs/2501.88888v1';
+
+    // 1. Seed base ingested article
+    const baseDraft = createDraft(config, {
+      title: '基准模型评估论文',
+      sources: ['https://example.com/articles/base-main', sharedSecondary],
+      body: '# 基准模型评估论文\n\n基准正文。\n',
+    });
+    assert.equal(baseDraft.ok, true);
+    const baseIng = ingestArticle(config, { draftId: baseDraft.id });
+    assert.equal(baseIng.ok, true);
+
+    // 2. Different primary source & different fingerprint, sharing only secondary URL -> allowed with partialSourceOverlap & warnings
+    const secondaryDraft = createDraft(config, {
+      title: '新主题交叉应用论文',
+      sources: ['https://example.com/articles/other-main', sharedSecondary],
+      body: '# 新主题交叉应用论文\n\n仅引用同一篇次要参考论文。\n',
+    });
+    assert.equal(secondaryDraft.ok, true);
+    const secondaryIng = ingestArticle(config, { draftId: secondaryDraft.id });
+    assert.equal(secondaryIng.ok, true);
+    assert.equal(secondaryIng.code, undefined);
+    assert.equal(secondaryIng.partialSourceOverlap?.length, 1);
+    assert.equal(secondaryIng.partialSourceOverlap[0].articleId, baseDraft.id);
+    assert.equal(secondaryIng.partialSourceOverlap[0].title, '基准模型评估论文');
+    assert.deepEqual(secondaryIng.partialSourceOverlap[0].overlappedUrls, [sharedSecondary]);
+    assert.equal(secondaryIng.warnings?.length, 1);
+
+    // 3. Same primary source[0] -> blocked with structured DUPLICATE_SOURCE fields
+    const imgSrc = path.join(root, 'keep-both-core.png');
+    fs.writeFileSync(imgSrc, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const dupPrimaryDraft = createDraft(config, {
+      title: '主来源重复版本',
+      sources: ['https://example.com/articles/base-main', 'https://example.com/articles/extra-ref'],
+      body: '# 主来源重复版本\n\n![架构图]({{FIG}})\n',
+      attachments: [{ srcPath: imgSrc, name: 'arch.png', placeholder: '{{FIG}}' }],
+      keepBoth: true,
+    });
+    assert.equal(dupPrimaryDraft.ok, true);
+    const oldDraftId = dupPrimaryDraft.id;
+
+    const dupBlocked = ingestArticle(config, { draftId: oldDraftId });
+    assert.equal(dupBlocked.ok, false);
+    assert.equal(dupBlocked.code, 'DUPLICATE_SOURCE');
+    assert.equal(dupBlocked.duplicateArticleId, baseDraft.id);
+    assert.equal(dupBlocked.duplicateTitle, '基准模型评估论文');
+    assert.equal(dupBlocked.duplicateRelPath, baseIng.relPath);
+    assert.deepEqual(dupBlocked.overlappedUrls, ['https://example.com/articles/base-main']);
+    assert.ok(dupBlocked.error.includes('基准模型评估论文'));
+
+    // 3b. Same sourceFingerprint (reversed source order) -> blocked with DUPLICATE_SOURCE
+    const dupFpBlocked = ingestArticle(config, {
+      title: '同指纹不同顺序',
+      sources: [sharedSecondary, 'https://example.com/articles/base-main'],
+      body: '# 同指纹不同顺序\n正文\n',
+    });
+    assert.equal(dupFpBlocked.ok, false);
+    assert.equal(dupFpBlocked.code, 'DUPLICATE_SOURCE');
+    assert.equal(dupFpBlocked.duplicateArticleId, baseDraft.id);
+
+    // 4. Retry with allowDuplicate + keepBoth -> allocates new ID & rewrites assets/<oldDraftId>/... -> assets/<newId>/...
+    const keepBothIng = ingestArticle(config, {
+      draftId: oldDraftId,
+      allowDuplicate: true,
+      keepBoth: true,
+    });
+    assert.equal(keepBothIng.ok, true);
+    assert.notEqual(keepBothIng.id, oldDraftId);
+    const keepBothArticle = getArticleById(config, keepBothIng.id);
+    assert.ok(keepBothArticle);
+    assert.ok(keepBothArticle.body.includes(`assets/${keepBothIng.id}/arch.png`));
+    assert.equal(keepBothArticle.body.includes(`assets/${oldDraftId}/arch.png`), false);
+    assert.equal(
+      fs.existsSync(path.join(vaultRoot, 'orca_文章解读', 'assets', keepBothIng.id, 'arch.png')),
+      true
+    );
+
+    // 5. Archived article is excluded by findDuplicateBySource and does NOT trigger DUPLICATE_SOURCE
+    const archDraft = createDraft(config, {
+      title: '待归档文章',
+      sources: ['https://example.com/articles/archive-me'],
+      body: '# 待归档文章\n内容\n',
+    });
+    assert.equal(archDraft.ok, true);
+    const archIng = ingestArticle(config, { draftId: archDraft.id });
+    assert.equal(archIng.ok, true);
+    const archived = archiveArticle(config, { id: archDraft.id });
+    assert.equal(archived.ok, true);
+    assert.equal(findDuplicateBySource(config, 'https://example.com/articles/archive-me'), null);
+
+    const reIng = ingestArticle(config, {
+      title: '归档后重新入库',
+      sources: ['https://example.com/articles/archive-me'],
+      body: '# 归档后重新入库\n内容\n',
+    });
+    assert.equal(reIng.ok, true);
+
+    // 6. Active Vault article takes priority over drafts/_archive/Untitled Draft.md sharing the same ID
+    const draftArchiveDir = path.join(config.draftsDir, '_archive');
+    fs.mkdirSync(draftArchiveDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(draftArchiveDir, 'Untitled Draft.md'),
+      `---\nid: ${baseDraft.id}\ntitle: Untitled Draft\ningested: false\narchived: true\n---\n\n已归档空草稿\n`,
+      'utf8'
+    );
+    const resolved = getArticleById(config, baseDraft.id, { includeBody: true, includeArchived: true });
+    assert.ok(resolved);
+    assert.equal(resolved.archived, false);
+    assert.equal(resolved.ingested, true);
+    assert.equal(resolved.title, '基准模型评估论文');
   });
 });

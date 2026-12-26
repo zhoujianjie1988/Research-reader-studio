@@ -314,26 +314,6 @@ function scanAllEntries(config, { includeArchived = false } = {}) {
         })
       );
     }
-
-    if (includeArchived) {
-      const draftArchive = path.join(draftsDir, archiveDirName);
-      if (fs.existsSync(draftArchive)) {
-        const archivedDrafts = walkMarkdownFiles(draftArchive, draftsDir, '');
-        for (const { filePath, realPath } of archivedDrafts) {
-          if (seenRealPaths.has(realPath)) continue;
-          seenRealPaths.add(realPath);
-          const relPath = path.relative(draftsDir, filePath).split(path.sep).join('/');
-          entries.push(
-            buildRecord(filePath, {
-              storageDir: `drafts/${archiveDirName}`,
-              relPath,
-              isDraft: true,
-              isArchivedDir: true,
-            })
-          );
-        }
-      }
-    }
   }
 
   const scanDirs = Array.isArray(config.scanDirs) && config.scanDirs.length
@@ -373,6 +353,26 @@ function scanAllEntries(config, { includeArchived = false } = {}) {
   }
 
   if (includeArchived) {
+    if (fs.existsSync(draftsDir)) {
+      const draftArchive = path.join(draftsDir, archiveDirName);
+      if (fs.existsSync(draftArchive)) {
+        const archivedDrafts = walkMarkdownFiles(draftArchive, draftsDir, '');
+        for (const { filePath, realPath } of archivedDrafts) {
+          if (seenRealPaths.has(realPath)) continue;
+          seenRealPaths.add(realPath);
+          const relPath = path.relative(draftsDir, filePath).split(path.sep).join('/');
+          entries.push(
+            buildRecord(filePath, {
+              storageDir: `drafts/${archiveDirName}`,
+              relPath,
+              isDraft: true,
+              isArchivedDir: true,
+            })
+          );
+        }
+      }
+    }
+
     const vaultArchive = path.join(vaultRoot, archiveDirName);
     if (fs.existsSync(vaultArchive)) {
       try {
@@ -464,8 +464,9 @@ export function scanLibrary(config, filters = {}) {
 export function getArticleById(config, id, { includeBody = true, includeArchived = true } = {}) {
   if (!id || typeof id !== 'string') return null;
   const entries = scanAllEntries(config, { includeArchived });
-  const hit = entries.find((e) => e.record.id === id);
-  if (!hit) return null;
+  const matches = entries.filter((e) => e.record.id === id);
+  if (matches.length === 0) return null;
+  const hit = matches.find((e) => !e.record.archived) || matches[0];
   if (!includeBody) return hit.record;
   return {
     ...hit.record,
@@ -522,17 +523,22 @@ export function getLibraryStats(config) {
   return stats;
 }
 
-export function findDuplicateBySource(config, sourceUrlOrFingerprint, { excludeId } = {}) {
+export function findDuplicateBySource(
+  config,
+  sourceUrlOrFingerprint,
+  { excludeId, includeArchived = false } = {}
+) {
   if (!sourceUrlOrFingerprint || typeof sourceUrlOrFingerprint !== 'string') return null;
   const trimmed = sourceUrlOrFingerprint.trim();
   if (!trimmed) return null;
 
   const isFingerprint = trimmed.startsWith('fp_');
   const normTarget = isFingerprint ? trimmed : normalizeSourceUrl(trimmed);
-  const all = scanLibrary(config, { includeArchived: true });
+  const all = scanLibrary(config, { includeArchived });
 
   for (const item of all) {
     if (excludeId && item.id === excludeId) continue;
+    if (!includeArchived && item.archived) continue;
     if (item.isDraft && !item.ingested) continue;
     if (isFingerprint) {
       if (item.sourceFingerprint && item.sourceFingerprint === normTarget) {

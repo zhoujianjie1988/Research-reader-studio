@@ -121,6 +121,13 @@ export interface SetStatusOutput {
   stats: LibraryStats;
 }
 
+export interface PartialSourceOverlapItem {
+  articleId: string;
+  title: string;
+  relPath: string;
+  overlappedUrls: string[];
+}
+
 export interface IngestInput {
   draftId?: string;
   title?: string;
@@ -132,18 +139,29 @@ export interface IngestInput {
   targetDir?: string;
   createSubdir?: boolean;
   allowDuplicate?: boolean;
+  keepBoth?: boolean;
+  versionSuffix?: string;
 }
 
 export interface IngestOutput {
   ok: boolean;
   code?: string;
   message?: string;
+  error?: string;
   article?: ArticleRecord | null;
   filePath?: string;
   fileUrl?: string;
   markdownLink?: string;
   existing?: ArticleRecord;
+  duplicateArticleId?: string;
+  duplicateTitle?: string;
+  duplicateRelPath?: string;
+  overlappedUrls?: string[];
+  warnings?: string[];
+  partialSourceOverlap?: PartialSourceOverlapItem[];
 }
+
+export type IngestResult = IngestOutput;
 
 export interface ArchiveInput {
   id: string;

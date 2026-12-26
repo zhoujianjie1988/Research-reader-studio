@@ -88,6 +88,7 @@ import type {
   EditorOpenTargetInput,
   EditorOpenTargetOutput,
   EditorResolveContextOutput,
+  IngestOutput,
   LibraryChangedEvent,
   LibrarySnapshot,
   SnapshotConfig,
@@ -1571,25 +1572,47 @@ export default function activate(orca: OrcaWorkerApi): void {
           targetDir: input.targetDir || config.defaultDir,
           createSubdir: input.createSubdir,
           allowDuplicate: input.allowDuplicate,
+          keepBoth: input.keepBoth,
+          versionSuffix: input.versionSuffix,
         });
         if (res.ok) {
           await broadcastLibraryChange(orca, getLibraryStats(config));
         }
-        return {
-          ok: res.ok,
-          code: res.code,
-          message: res.message,
-          article: res.article,
-          filePath: res.filePath,
-          fileUrl: res.fileUrl,
-          markdownLink: res.markdownLink,
-          existing: res.existing,
-        };
+        const output: IngestOutput = { ok: Boolean(res.ok) };
+        if (typeof res.code === 'string' && res.code) output.code = res.code;
+        if (typeof res.message === 'string' && res.message) output.message = res.message;
+        if (typeof res.error === 'string' && res.error) output.error = res.error;
+        if (res.article !== undefined) output.article = res.article;
+        if (typeof res.filePath === 'string' && res.filePath) output.filePath = res.filePath;
+        if (typeof res.fileUrl === 'string' && res.fileUrl) output.fileUrl = res.fileUrl;
+        if (typeof res.markdownLink === 'string' && res.markdownLink) output.markdownLink = res.markdownLink;
+        if (res.existing !== undefined && res.existing !== null) output.existing = res.existing;
+        if (typeof res.duplicateArticleId === 'string' && res.duplicateArticleId) {
+          output.duplicateArticleId = res.duplicateArticleId;
+        }
+        if (typeof res.duplicateTitle === 'string' && res.duplicateTitle) {
+          output.duplicateTitle = res.duplicateTitle;
+        }
+        if (typeof res.duplicateRelPath === 'string' && res.duplicateRelPath) {
+          output.duplicateRelPath = res.duplicateRelPath;
+        }
+        if (Array.isArray(res.overlappedUrls)) {
+          output.overlappedUrls = res.overlappedUrls;
+        }
+        if (Array.isArray(res.warnings) && res.warnings.length > 0) {
+          output.warnings = res.warnings;
+        }
+        if (Array.isArray(res.partialSourceOverlap) && res.partialSourceOverlap.length > 0) {
+          output.partialSourceOverlap = res.partialSourceOverlap;
+        }
+        return output;
       } catch (err) {
+        const msg = errorMessage(err);
         return {
           ok: false,
           code: errorCode(err),
-          message: errorMessage(err),
+          message: msg,
+          error: msg,
         };
       }
     })

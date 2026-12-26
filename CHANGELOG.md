@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.2.2 — 2026-12-26
+
+修复研读工作台重复来源入库判定过严、`drafts/_archive/` 同 ID 归档草稿屏蔽活跃文章、`keepBoth` 附件路径重写，以及桌面与手机端重复来源入库冲突交互闭环。
+
+### Fixes
+- **区分精确/主来源重复与次要引用 URL 重叠（`src/core/ingest.mjs`、`src/core/library.mjs`）**：
+  - `findDuplicateBySource` 默认排除 `archived: true` 条目，避免软归档旧文引发误报 `DUPLICATE_SOURCE`。
+  - `ingestArticle` 在 `allowDuplicate: false` 时仅对非归档已入库文章满足「`sourceFingerprint` 完全一致」或「主来源 `sources[0]` 一致」强拦截并返回结构化冲突字段（`duplicateArticleId`、`duplicateTitle`、`duplicateRelPath`、`overlappedUrls`、`error`）；仅次要引用 URL 重叠时允许正常入库，并在返回结果中附带非阻塞 `partialSourceOverlap` 与 `warnings`。
+- **扫描顺序、ID 查找优先级与 `keepBoth` 附件重写（`src/core/library.mjs`、`src/core/ingest.mjs`）**：
+  - 调整 `scanAllEntries` 扫描顺序，确保所有非归档活跃条目（活跃草稿与 Vault 正式文章）在所有 `_archive` 目录之前被扫描；`getArticleById` 同 ID 冲突时始终优先返回非归档记录。
+  - 修复 `copyAttachmentsAndRewrite` 在 `keepBoth: true` 分配全新 ID 时同步将正文中原草稿 `assets/<oldDraftId>/...` 引用重写为新 ID 路径，防止附件断链。
+- **协议、Worker 与桌面/手机三端入库冲突横幅（`src/protocol.ts`、`src/worker.ts`、`src/editor/*`、`src/workbench/*`）**：
+  - `IngestInput` / `IngestOutput` 补充 `keepBoth`、`versionSuffix` 及冲突/重叠元信息字段；`article.ingest` 完整透传参数并严格保证返回纯 JSON、零 `undefined` 属性。
+  - 中间「研读审阅」编辑器、工作台移动端与工作台桌面端三处入库入口在遇到 `DUPLICATE_SOURCE` 时，展示持久显示的中文冲突提示横幅（含已入库旧文标题）、内联胶囊按钮 **「仍保留两份入库」**（携带 `allowDuplicate: true, keepBoth: true` 重试）与关闭按钮（`×`）；非重复失败统一带 `入库失败：` 前缀并延长可读时间；入库成功且携带 `partialSourceOverlap` 时在绿色成功提示中简洁附注。
+  - 优化 `src/editor.html` 与 `src/workbench.html` 在手机窄屏（`360px–430px`）及粗指针触控下的冲突横幅折行与深浅色对比度，无横向溢出。
+
 ## v1.2.1 — 2026-12-24
 
 彻底修复桌面端与手机端因文件名/路径含空格、内嵌 `.md`（如 `AGENTS.md`）、括号 `()`、`#`、引号等特殊字符导致的 `file://` 文档链接失效与桥接/预览边界问题。
